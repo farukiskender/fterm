@@ -58,6 +58,7 @@ if (boot.noteWindow) contextBridge.exposeInMainWorld('__NOTE_WINDOW__', boot.not
 if (boot.role === 'chat') contextBridge.exposeInMainWorld('__CHAT_SIZE__', boot.chatSize || null);
 // A terminal window: the keys the app takes there and the Esc swap (shortcuts.js); changes come on term:keys.
 if (boot.keys) contextBridge.exposeInMainWorld('__keys', boot.keys);
+if (boot.chatId) contextBridge.exposeInMainWorld('__chatId', boot.chatId);
 
 // A terminal window's line to its shell (pages/terminal.js): only its own channels.
 const TERM = /^term:/;
@@ -76,6 +77,31 @@ if (full) {
         return '';
       }
     },
+  });
+  contextBridge.exposeInMainWorld('tracker', {
+    summary: (days = 7) => ipcRenderer.invoke('tracker:summary', days),
+    day: (dateStr) => ipcRenderer.invoke('tracker:day', dateStr),
+    export: (range) => ipcRenderer.invoke('tracker:export', range),
+    projects: () => ipcRenderer.invoke('tracker:projects'),
+    saveProjects: (list) => ipcRenderer.invoke('tracker:saveProjects', list),
+    setChatProject: (chatId, projectName) => ipcRenderer.invoke('tracker:setChatProject', chatId, projectName),
+    gitStats: () => ipcRenderer.invoke('tracker:gitStats'),
+    onProjectsChanged: (fn) => typeof fn === 'function' && ipcRenderer.on('tracker:projectsChanged', (_e, data) => fn(data)),
+  });
+
+  contextBridge.exposeInMainWorld('db', {
+    listConnections: () => ipcRenderer.invoke('db:listConnections'),
+    saveConnection: (conn) => ipcRenderer.invoke('db:saveConnection', conn),
+    deleteConnection: (id) => ipcRenderer.invoke('db:deleteConnection', id),
+    testConnection: (conn) => ipcRenderer.invoke('db:testConnection', conn),
+    listTables: (conn) => ipcRenderer.invoke('db:listTables', conn),
+    getColumns: (conn, tableName, schema) => ipcRenderer.invoke('db:getColumns', conn, tableName, schema),
+    getSchemaGraph: (conn) => ipcRenderer.invoke('db:getSchemaGraph', conn),
+    runQuery: (conn, sql) => ipcRenderer.invoke('db:runQuery', conn, sql),
+    exportBackup: (conn, filePath) => ipcRenderer.invoke('db:exportBackup', conn, filePath),
+    restoreBackup: (conn, filePath) => ipcRenderer.invoke('db:restoreBackup', conn, filePath),
+    pickFile: (filters) => ipcRenderer.invoke('db:pickFile', filters),
+    saveFile: (defaultName, filters) => ipcRenderer.invoke('db:saveFile', defaultName, filters),
   });
 }
 

@@ -127,6 +127,7 @@
   addEventListener('focus', () => {
     refit();
     term.focus();
+    loadProjects();
   });
   document.addEventListener('visibilitychange', () => !document.hidden && refit());
   addEventListener('themechange', () => Object.assign(term.options, { theme: palette(), ...cursor() }));
@@ -769,6 +770,7 @@
     if (!pinEl.hidden) setPin(i.pinned);
     tick();
     drawAcct(i.acct, i.status);
+    if (!projectsLoaded) loadProjects();
     fitHud();
   });
   // ---------- the Claude account (spec 4 to 7; the Mac's AccountChip and AccountNoteBar) ----------
@@ -948,7 +950,51 @@
     atl.send('term:shipMore', { x: Math.round(r.left), y: Math.round(r.bottom + 2) });
   };
 
-  document.getElementById('hud').addEventListener('mousedown', (e) => e.preventDefault());
+  // ---------- project selector ("Projem") in the terminal HUD ----------
+  const projEl = document.getElementById('proj');
+  let projectsLoaded = false;
+  const chatId = () => window.__chatId || info.chatId || null;
+  function renderProjects(data) {
+    if (!projEl) return;
+    projectsLoaded = true;
+    const list = data && Array.isArray(data.projects) ? data.projects : [];
+    const id = chatId();
+    const current = (id && data && data.chatProject && data.chatProject[id]) || '';
+    projEl.textContent = '';
+    const emptyOpt = document.createElement('option');
+    emptyOpt.value = '';
+    emptyOpt.textContent = 'Projem...';
+    projEl.appendChild(emptyOpt);
+    const items = current && !list.includes(current) ? [...list, current] : list;
+    for (const p of items) {
+      const opt = document.createElement('option');
+      opt.value = p;
+      opt.textContent = p;
+      if (p === current) opt.selected = true;
+      projEl.appendChild(opt);
+    }
+    projEl.value = current;
+    projEl.classList.toggle('assigned', !!current);
+  }
+  function loadProjects() {
+    if (!projEl || !window.tracker) return;
+    window.tracker.projects().then(renderProjects, () => {});
+  }
+  if (projEl) {
+    projEl.addEventListener('change', async () => {
+      const id = chatId();
+      if (!window.tracker) return;
+      const next = await window.tracker.setChatProject(id, projEl.value).catch(() => null);
+      if (next) renderProjects(next);
+      term.focus();
+    });
+    atl.on('term:projects', (data) => renderProjects(data));
+    loadProjects();
+  }
+
+  document.getElementById('hud').addEventListener('mousedown', (e) => {
+    if (!e.target.closest('select, input')) e.preventDefault();
+  });
   document.getElementById('star').onclick = () => {
     term.focus();
     atl.send('term:favorite');
@@ -1023,7 +1069,7 @@
   const tellDrag = (m) => atl.send('term:drag', { kind: 'pane', ...m });
   hudEl.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || pd || renaming || !inSplit) return;
-    if (e.target.closest('button, input')) return;
+    if (e.target.closest('button, input, select')) return;
     pd = { x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, started: false, cancelled: false, finished: false, seq: 0, raf: 0 };
     tellDrag({ phase: 'arm', seq: 0 });
   });

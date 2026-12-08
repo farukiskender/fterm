@@ -4,7 +4,7 @@
 // (engine.js, cloud.js, git.js, themes.js, terminals.js), the keys and the updates.
 const {
   app, BaseWindow, BrowserWindow, WebContentsView, webContents, ipcMain, dialog, Menu, shell, screen, powerMonitor, nativeTheme, net,
-  clipboard, ClipboardItem, nativeImage, safeStorage, protocol, session,
+  clipboard, ClipboardItem, nativeImage, safeStorage, protocol, session, Tray,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -12,6 +12,8 @@ const os = require('os');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { fileURLToPath } = require('url');
+const { createTracker } = require('./tracker');
+const { registerDbIpc } = require('./db');
 
 // ---------- the release's guard ----------
 // A released app (packaged) signs its API calls only through resources\guard.node (native/guard.c), which signs nothing
@@ -137,7 +139,7 @@ try {
 
 // Where the dashboard's web files are: next to the app when it's installed (electron-builder copies them), the Mac
 // app's folder in the repository when it runs from the sources.
-const WEB = app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, '..', '..', 'mac', 'Resources', 'web');
+const WEB = app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(__dirname, '..', 'web');
 const PRELOAD = path.join(__dirname, 'preload.js');
 // ATL_PROBE=<folder>: a check without windows on screen — the pages render out of sight, pictures of them land in the
 // folder, and the app quits (development only: a released app never runs it).
@@ -167,7 +169,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 nativeTheme.themeSource = 'dark';
 // The installer's shortcuts carry the app's id (build.appId in package.json) as their AppUserModelID; the windows must
 // too, or a pinned shortcut and the running app sit apart on the taskbar.
-if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId('com.atalaykarahan.atalay-terminal');
+if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId('com.faruk.workspaces');
 
 // ---------- settings: a small JSON file in the app's data folder ----------
 const SETTINGS = path.join(app.getPath('userData'), 'settings.json');
@@ -917,12 +919,19 @@ const mcp = createMcp({
 // ---------- a worktree's next step: Create PR, Merge, Delete (gitship.js, worktreeship.js; the Mac's WorktreeShip) ----------
 // A terminal window in a linked worktree shows a chip and a split button in its header (pages/terminal.js); the chats
 // list's worktree folders show its state and have the same items; the sheets open in the overlay (web/worktree-ship.js).
+function openExternalSafe(url) {
+  if (!url || !/^(https?|mailto):/i.test(url)) return;
+  shell.openExternal(url).catch(() => {
+    try { execFile('cmd.exe', ['/c', 'start', '', url], { windowsHide: true }); } catch {}
+  });
+}
+
 const gitShip = createGitShip({ trash: (p) => shell.trashItem(p) });
 // Windows that showed a worktree's chip, ended ones included (no longer in `chats`): webContents id -> { win, id, top }.
 const shipWins = new Map();
 const worktreeShip = createWorktreeShip({
   git: gitShip, settings, streamer,
-  openExternal: (url) => shell.openExternal(url).catch(() => {}),
+  openExternal: (url) => openExternalSafe(url),
   openPath: (p) => shell.openPath(p),
   hooks: {
     shownTops: () => new Set([...chats.values()].filter((c) => c.wtTop && c.win && !c.win.isDestroyed() && c.win.isVisible() && !c.win.isMinimized()).map((c) => c.wtTop)),
@@ -1237,7 +1246,7 @@ function zoom(step) {
 // ---------- windows ----------
 function webPrefs() {
   // No DevTools in a released app: its console would reach the app's line to the API.
-  return { preload: PRELOAD, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false, devTools: !RELEASE };
+  return { preload: PRELOAD, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: true, devTools: !RELEASE };
 }
 
 // A window shows the app's own pages and nothing else, as on the Mac (RadarView): a page from anywhere else, a file on
@@ -1340,9 +1349,22 @@ app.on('web-contents-created', (_e, contents) => {
     if (input.type === 'keyDown' && Date.now() < keysShutUntil) e.preventDefault();
     if (input.key === 'Escape' && Date.now() < escMuteUntil) e.preventDefault();
   });
-  // Esc ends a tab or pane drag whichever page has the keys, and no page (the shell included) sees that Esc.
+  // Esc ends a tab or pane drag, or closes/hides the open terminal window without sending Esc to the pty.
   contents.on('before-input-event', (e, input) => {
-    if (input.type === 'keyDown' && input.key === 'Escape' && tabdrag.cancel()) e.preventDefault();
+    if (input.type === 'keyDown' && input.key === 'Escape') {
+      if (tabdrag.cancel()) { e.preventDefault(); return; }
+      if (!input.control && !input.alt && !input.meta && !input.shift) {
+        for (const f of frames) {
+          for (const [, v] of f.views) {
+            if (v && v.webContents === contents) {
+              e.preventDefault();
+              f.win.close();
+              return;
+            }
+          }
+        }
+      }
+    }
   });
   // A mouse button down in any of the app's pages (not Viktoria's own window): no cursor hold starts, and a running one
   // ends (mascot.appMouse), as the Mac's "never move a cursor that is dragging something".
@@ -1445,6 +1467,9 @@ function keepDashBounds(win) {
   win.on('close', save);
 }
 
+let isQuitting = false;
+let tray = null;
+
 function createDashboard() {
   const area = screen.getPrimaryDisplay().workArea;
   const bg = themes.color('--bg');
@@ -1452,7 +1477,7 @@ function createDashboard() {
   dash = new BaseWindow({
     width: Math.min(1480, area.width), height: Math.min(900, area.height), minWidth: DASH_MIN.width, minHeight: DASH_MIN.height,
     ...(kept ? { x: kept.x, y: kept.y } : {}),
-    title: 'Orbiterm', backgroundColor: bg, show: false, autoHideMenuBar: true,
+    title: 'Faruk Workspaces', icon: path.join(WEB, 'logo.png'), backgroundColor: bg, show: false, autoHideMenuBar: true,
     ...(PROBE ? { x: -32000, y: -32000, frame: false, width: 1480, height: 900 } : {}),
   });
   const win = dash;
@@ -1500,6 +1525,12 @@ function createDashboard() {
   });
   layout();
   for (const ev of ['resize', 'maximize', 'unmaximize', 'restore', 'enter-full-screen', 'leave-full-screen']) win.on(ev, layout);
+  win.on('close', (e) => {
+    if (!isQuitting) {
+      e.preventDefault();
+      win.hide();
+    }
+  });
   checkPages();
   dashView.webContents.loadFile(path.join(WEB, 'index.html'));
   // The text size Settings keeps, on every load (a reload starts at 100% otherwise).
@@ -2278,8 +2309,8 @@ function chatInfo(id, c) {
   // as (a plain terminal: its folder).
   const named = (x) => (x && x.name && x.name !== String(x.sessionId || '').slice(0, 8) ? x.name : '');
   const convTitle = s
-    ? chatlist.title(s.sessionId) || s.title || named(s)
-    : tool ? (tool.convId && chatlist.title(tool.convId)) || tool.title || '' : '';
+    ? chatlist.title(s.sessionId) || s.title || s.prompt || named(s)
+    : tool ? (tool.convId && chatlist.title(tool.convId)) || tool.title || tool.prompt || '' : '';
   // Streamer mode: the made-up project and folder the dashboard shows, and frosted glass over the terminal (what it
   // prints can't be swapped for made-up text).
   const on = streamer.on;
@@ -2293,7 +2324,7 @@ function chatInfo(id, c) {
   const ai = s || tool;
   const fav = favoriteIds(s, tool).some((x) => chatlist.isFavorite(x));
   return {
-    title, project: on ? streamer.project(c.cwd) : folderName,
+    chatId: id, title, project: on ? streamer.project(c.cwd) : folderName,
     status: status === 'shell' ? 'idle' : status, cwd: on ? streamer.folder(c.cwd) : tildify(c.cwd),
     // The tool's own status (idle, busy, waiting): Antigravity's Esc Esc rewind acts only while it waits for you.
     tool: tool ? tool.name : null, toolStatus: tool ? tool.status : null, streamer: on, chat: !!ai, fav,
@@ -2503,8 +2534,9 @@ function matchChats() {
     const c = !s.ai && s.tab && chats.get(s.tab);
     if (!c || c.sessionId === s.sessionId) continue;
     // A session the engine places in this window too keeps it (a Claude started inside the chat's Claude doesn't take
-    // its window); a guess gives way.
-    if (!live.some((x) => x.sessionId === c.sessionId && x.tab === s.tab)) c.sessionId = s.sessionId;
+    // its window); a guess gives way, and a /resume in the same Claude process (same pid) switches to the new session.
+    const cur = live.find((x) => x.sessionId === c.sessionId && x.tab === s.tab);
+    if (!cur || (s.pid && cur.pid === s.pid)) c.sessionId = s.sessionId;
   }
   for (const [id, c] of chats) {
     if (!c.claude && c.sessionId && !live.some((x) => x.sessionId === c.sessionId && x.tab === id)) c.sessionId = null;
@@ -2538,7 +2570,7 @@ function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!
   const view = new WebContentsView({ webPreferences: webPrefs() });
   view.setBackgroundColor(themes.color('--code-bg'));
   const wc = view.webContents;
-  bootFor(wc, { termFont: termFontSize(), termFamily: termFont.chosen(), keys: shortcuts.forTerminal() });
+  bootFor(wc, { termFont: termFontSize(), termFamily: termFont.chosen(), keys: shortcuts.forTerminal(), chatId: id });
   // `account`: the id of the Claude account it runs under (null: the default one), for a terminal's env and for the chip.
   const c = { page: view, frame: null, sessionId, cwd, claude, claudeArgs, title: title || path.basename(cwd || os.homedir()), startedAt: Date.now(), account };
   // Its window's: the tabs and panes of a window show, hide and stay on top together.
@@ -2565,7 +2597,7 @@ function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!
     if (paneKeys(frameHolding(id), input)) e.preventDefault();
   });
   wc.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) shell.openExternal(url).catch(() => {});
+    if (/^https?:/i.test(url)) openExternalSafe(url);
     return { action: 'deny' };
   });
   // Once its first seconds are over a chat says what it is even if nothing else changes (chatInfo).
@@ -2615,7 +2647,7 @@ function newFrame(place) {
   }
   const win = new BrowserWindow({
     ...place, minWidth: 560, minHeight: 360, opacity: WINDOW_OPACITY,
-    title: 'Orbiterm', backgroundColor: themes.color('--code-bg'), show: false, autoHideMenuBar: true,
+    title: 'Faruk Workspaces', icon: path.join(WEB, 'logo.png'), backgroundColor: themes.color('--code-bg'), show: false, autoHideMenuBar: true,
     ...(PROBE ? { x: -32000, y: -32000, frame: false } : {}),
     webPreferences: webPrefs(),
   });
@@ -2698,6 +2730,11 @@ function newFrame(place) {
   });
   win.on('closed', () => {
     frames.delete(f);
+    if (dash && !dash.isDestroyed()) {
+      if (dash.isMinimized()) dash.restore();
+      dash.show();
+      dash.focus();
+    }
     clearTimeout(f.barTimer);
     for (const [id, view] of f.views) {
       const wc = view.webContents;
@@ -4163,7 +4200,7 @@ ipcMain.on('term:openFile', (e, q) => {
 ipcMain.on('term:open', (e, uri) => {
   if (mascot.has(e.sender) || typeof uri !== 'string') return;
   const clean = uri.trim().replace(/^['"<]+|['">.,;:!?)]+$/g, '');
-  if (/^https?:\/\//i.test(clean)) shell.openExternal(clean).catch(() => {});
+  if (/^https?:\/\//i.test(clean)) openExternalSafe(clean);
 });
 // The header's worktree chip and split button (pages/terminal.js; the Mac's WorktreeChipView and WorktreeShipButton):
 // the window's own worktree only, whatever the page sends. An ended window keeps its chip (shipWins).
@@ -4219,6 +4256,7 @@ function showOverlay(js, bounds, at) {
   if (!over || over.isDestroyed()) {
     overReady = false;
     over = new BrowserWindow({
+      icon: path.join(WEB, 'logo.png'),
       frame: false, transparent: true, resizable: false, movable: false, show: false, skipTaskbar: true, hasShadow: false,
       alwaysOnTop: true, backgroundColor: '#00000000', webPreferences: webPrefs(),
     });
@@ -4409,6 +4447,7 @@ function clearAttackGuard() {
 
 function panelWindow(role, friend) {
   const win = new BrowserWindow({
+    icon: path.join(WEB, 'logo.png'),
     width: 380, height: 140, frame: false, transparent: true, resizable: false, show: false, skipTaskbar: role === 'notices',
     alwaysOnTop: role === 'notices', hasShadow: false, backgroundColor: '#00000000', webPreferences: webPrefs(),
   });
@@ -4966,7 +5005,7 @@ const updates = (() => {
     }
     return false;
   };
-  const usable = !!autoUpdater && app.isPackaged && !PROBE && !STAGING;
+  const usable = false;
   // Settings' "right away", or this run started with --update (launchArgs; the Mac's installUpdatesRightAway): a
   // downloaded update goes in without waiting for the user to step away. Settings shows only its own switch.
   let rightAwayArg = process.argv.includes('--update');
@@ -5797,6 +5836,7 @@ function launchArgs(args, cwd, atLaunch = false) {
   return acted;
 }
 
+let tracker = null;
 app.whenReady().then(() => {
   guardSession(session.defaultSession); // again, should it have been made before 'session-created' was listened to
   if (PROBE && app.dock) app.dock.hide();
@@ -5805,6 +5845,64 @@ app.whenReady().then(() => {
   app.setAboutPanelOptions({ applicationName: 'Orbiterm', applicationVersion: cloudVersion() });
   buildMenu();
   createDashboard();
+  const trayIcon = nativeImage.createFromPath(path.join(WEB, 'logo.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(trayIcon);
+  tray.setToolTip('Faruk Workspaces');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Aç', click: () => { if (dash && !dash.isDestroyed()) { dash.show(); dash.focus(); } } },
+    { label: 'Çıkış', click: () => { isQuitting = true; app.quit(); } },
+  ]));
+  tray.on('click', () => {
+    if (!dash || dash.isDestroyed()) return;
+    if (dash.isVisible()) dash.hide();
+    else { dash.show(); dash.focus(); }
+  });
+  tracker = createTracker({
+    userDataDir: app.getPath('userData'),
+    isAppFocused: () => (!!dash && !dash.isDestroyed() && dash.isFocused()) || !!focusedFrame(),
+    isAiActive: () => engine.live().some((s) => s.status === 'busy'),
+    getFocusedChatId: () => {
+      const f = focusedFrame();
+      return (f && f.focus) ? f.focus : null;
+    },
+    getFocusedWorkspace: () => {
+      const f = focusedFrame();
+      if (f && f.focus) {
+        const c = chats.get(f.focus);
+        if (c && c.cwd) return path.basename(c.cwd) || c.cwd;
+        if (c && c.title) return c.title;
+      }
+      return 'dashboard';
+    },
+    getWorkspaceDirs: () => {
+      const dirs = [];
+      for (const c of chats.values()) {
+        if (c && c.cwd) dirs.push(c.cwd);
+      }
+      return dirs;
+    },
+  });
+  const broadcastTrackerProjects = (data) => {
+    for (const c of chats.values()) send(c.page, 'term:projects', data);
+    if (dashView && !dashView.webContents.isDestroyed()) dashView.webContents.send('tracker:projectsChanged', data);
+  };
+  ipcMain.handle('tracker:summary', (_e, days) => tracker.summary(days));
+  registerDbIpc();
+  ipcMain.handle('tracker:day', (_e, dateStr) => tracker.day(dateStr));
+  ipcMain.handle('tracker:export', (_e, range) => tracker.exportData(range));
+  ipcMain.handle('tracker:projects', () => tracker.getProjects());
+  ipcMain.handle('tracker:saveProjects', (_e, list) => {
+    const data = tracker.saveProjects(list);
+    broadcastTrackerProjects(data);
+    return data;
+  });
+  ipcMain.handle('tracker:setChatProject', (e, chatId, projectName) => {
+    const resolvedId = chatId || (chatOf(e)?.[0] ?? null);
+    const data = tracker.setChatProject(resolvedId, projectName);
+    broadcastTrackerProjects(data);
+    return data;
+  });
+  ipcMain.handle('tracker:gitStats', () => tracker.getGitStats());
   // The launch's own arguments (--new-terminal, --open-session, --shortcuts, --update), once the dashboard shows.
   if (!PROBE) {
     let started = false;
@@ -5896,6 +5994,7 @@ app.whenReady().then(() => {
 let savingFiles = false;
 let shipWaiting = false, shipWaited = false;
 app.on('before-quit', (e) => {
+  if (tracker) tracker.stop();
   if (quitting) return;
   if (savingFiles) return e.preventDefault();
   // Env changes not saved are asked about first, before any job or quit question (the Mac's confirmEnvBeforeQuit), each

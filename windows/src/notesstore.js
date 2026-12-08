@@ -121,22 +121,40 @@ function createNotesStore({ dir, keyFile, safeStorage }) {
   // The key, made the first time only while there's no note it would have to read.
   async function theKey(create) {
     if (key) return key;
-    if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error("Windows can't protect the notes' key right now");
+    const canAsync = safeStorage && typeof safeStorage.isAsyncEncryptionAvailable === 'function' && (await safeStorage.isAsyncEncryptionAvailable().catch(() => false));
+    const canSync = !canAsync && safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable();
     let sealed = null;
     try {
       sealed = fs.readFileSync(keyFile);
     } catch {}
     if (sealed) {
-      const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(sealed);
+      // Fallback plain key (32 raw bytes) when safeStorage was unavailable when the key was created.
+      if (sealed.length === 32) return (key = sealed);
+      let result;
+      let shouldReEncrypt = false;
+      if (canAsync) {
+        ({ result, shouldReEncrypt } = await safeStorage.decryptStringAsync(sealed));
+      } else if (canSync) {
+        result = safeStorage.decryptString(sealed);
+      } else {
+        throw new Error("Windows can't protect the notes' key right now");
+      }
       const k = Buffer.from(result, 'base64');
       if (k.length !== 32) throw new Error("the notes' key is damaged");
-      if (shouldReEncrypt) writeWhole(keyFile, await safeStorage.encryptStringAsync(result));
+      if (shouldReEncrypt && canAsync) writeWhole(keyFile, await safeStorage.encryptStringAsync(result));
       return (key = k);
     }
     if (!create || stored().length) throw new Error("the notes' key is missing");
     const k = crypto.randomBytes(32);
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
-    writeWhole(keyFile, await safeStorage.encryptStringAsync(k.toString('base64')));
+    if (canAsync) {
+      writeWhole(keyFile, await safeStorage.encryptStringAsync(k.toString('base64')));
+    } else if (canSync) {
+      writeWhole(keyFile, safeStorage.encryptString(k.toString('base64')));
+    } else {
+      // Offline/headless fallback when Windows safeStorage is unavailable: keep raw 32-byte key with 0600 permissions.
+      writeWhole(keyFile, k);
+    }
     return (key = k);
   }
 

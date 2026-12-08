@@ -30,7 +30,7 @@ function createThemes({ webDir, settings, onChange, onScale, ai }) {
     console.error('themes: themes.json unreadable, default colours only', e.message);
   }
   if (!list.length) {
-    list = [{ id: 'atalay', name: 'Atalay', bg: '#251200', fg: '#f5ebe0', cursor: '#f88008', selection: '#f88008', accent: '#f88008', ansi: FALLBACK_ANSI }];
+    list = [{ id: 'farukiskender', name: 'Faruk İskender', bg: '#141517', fg: '#e2ded2', cursor: '#3fe0d0', selection: '#243c3a', accent: '#3fe0d0', ansi: FALLBACK_ANSI }];
   }
   const made = new Map();
   const tokens = (spec) => {

@@ -1,6 +1,6 @@
 {
-  "name": "atalay-terminal",
-  "productName": "Orbiterm",
+  "name": "faruks-workspaces",
+  "productName": "Faruk Workspaces",
   "version": "0.27.0",
   "description": "A HUD for running many Claude Code sessions: every session on a live orbit map, each chat in its own window",
   "author": "atalay karahan",
@@ -22,7 +22,12 @@
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^6.0.0",
     "electron-updater": "^6.8.11",
-    "node-pty": "^1.1.0"
+    "mssql": "^12.8.4",
+    "mysql2": "^3.26.1",
+    "node-pty": "^1.1.0",
+    "pg": "^8.23.1",
+    "sql.js": "^1.17.0",
+    "ssh2": "^1.17.0"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.2.1",
@@ -30,9 +35,9 @@
     "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "com.atalaykarahan.atalay-terminal",
-    "productName": "Orbiterm",
-    "artifactName": "Atalays-Terminal-Setup-${version}.${ext}",
+    "appId": "com.faruk.workspaces",
+    "productName": "Faruk Workspaces",
+    "artifactName": "Faruks-Workspaces-Setup-${version}.${ext}",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -47,7 +52,7 @@
     ],
     "extraResources": [
       {
-        "from": "../mac/Resources/web",
+        "from": "web",
         "to": "web",
         "filter": [
           "**/*",
@@ -65,7 +70,8 @@
       }
     ],
     "asarUnpack": [
-      "node_modules/node-pty/**"
+      "node_modules/node-pty/**",
+      "node_modules/sql.js/dist/*.wasm"
     ],
     "win": {
       "target": [

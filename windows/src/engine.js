@@ -2915,7 +2915,10 @@ class RadarEngine {
 
     switch (rec.type) {
       case 'ai-title':
-        if (!S.titleIsCustom && typeof rec.aiTitle === 'string') S.title = clip(redact(rec.aiTitle), 90);
+        if (!S.titleIsCustom && typeof rec.aiTitle === 'string') {
+          const next = clip(redact(rec.aiTitle), 90);
+          if (next !== S.title) { S.title = next; this.stateDirty = true; }
+        }
         break;
       case 'custom-title':
         // Claude's own /rename: it becomes the chat's title, and a later AI-written one doesn't replace it. One just written
@@ -2923,11 +2926,15 @@ class RadarEngine {
         if (typeof rec.customTitle === 'string' && rec.customTitle) {
           S.title = clip(redact(rec.customTitle), 90);
           S.titleIsCustom = true;
+          this.stateDirty = true;
           if (c.caughtUp) this.call('onCustomTitle', { id: S.id, title: S.title });
         }
         break;
       case 'last-prompt':
-        if (!A && typeof rec.lastPrompt === 'string') S.lastPrompt = clip(redact(rec.lastPrompt), 220);
+        if (!A && typeof rec.lastPrompt === 'string') {
+          const next = clip(redact(rec.lastPrompt), 220);
+          if (next !== S.lastPrompt) { S.lastPrompt = next; this.stateDirty = true; }
+        }
         break;
       case 'api-request':
         // A model call went out: the agent is working even if nothing is written for minutes (a long think, a big Write).
@@ -3769,12 +3776,13 @@ class RadarEngine {
       return { status: 'waiting', waiting: `approval: ${p ? p.l : 'a step'}` };
     }
     const command = this.otherCommand(O);
+    const stale = !!(O.lastTs && now - O.lastTs > 120_000 && !command && !O.busy && !(O.agents || []).some((a) => a.running));
     // A recorded Codex turn is authoritative: screen redraws, MCP servers and leftover shells can't restart a finished one,
     // nor does low CPU prove that a tool waits for approval (its PermissionRequest hook says so).
     if (O.tool === 'Codex' && O.turnOpen != null) {
       const asked = O.turnOpen ? this.codexWait(O) : null;
       if (asked) return { status: 'waiting', waiting: `approval: ${asked}` };
-      return { status: O.turnOpen ? 'busy' : 'idle', waiting: null };
+      return { status: O.turnOpen && !stale ? 'busy' : 'idle', waiting: null };
     }
     // Cursor's hooks tell its turns exactly (beforeSubmitPrompt, stop). It asks before a shell command, an edit, a web
     // fetch or an MCP tool, and no hook says so: a call of those it has out that runs nothing (no shell below it, no CPU)
@@ -3783,6 +3791,7 @@ class RadarEngine {
     // work keep the session working after its turn. (The Mac's otherStatus.)
     if (O.tool === 'Cursor' && O.turnOpen != null) {
       if (O.turnOpen) {
+        if (stale) return { status: 'idle', waiting: null };
         const call = O.call && O.call.p;
         const wait = call ? (CURSOR_ASK_AFTER[call.c] ?? Infinity) * 1000 : Infinity;
         if (call && !String(O.call.id).startsWith('cursor:tr:') && !command && now - call.t > wait &&
@@ -3795,6 +3804,7 @@ class RadarEngine {
     }
     if (O.turnOpen === false) return { status: (O.tool !== 'Antigravity' && command) || (O.agents || []).some((a) => a.running) ? 'busy' : 'idle', waiting: null };
     if (O.turnOpen === true) {
+      if (stale) return { status: 'idle', waiting: null };
       if (O.tool !== 'Antigravity' && !O.stepsKnown && !command && !O.busy && O.call && now - O.call.p.t > 4000) return { status: 'waiting', waiting: `approval: ${O.call.p.l}` };
       return { status: 'busy', waiting: null };
     }
@@ -5006,7 +5016,7 @@ class RadarEngine {
         // "shell": Claude's turn is over and only a background shell (a server, a watcher) is still running.
         case 'idle': case 'shell': return 'idle';
         case 'waiting': return 'waiting';
-        default: return 'busy';
+        default: return S.lastTs && now - S.lastTs > 120_000 ? 'idle' : 'busy';
       }
     }
     return now - S.lastTs < 90_000 ? 'busy' : 'ended';

@@ -48,7 +48,11 @@ body { display: flex; flex-direction: column; overflow: hidden; background: var(
 #hud .icon svg { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 #hud #pin.on { border-color: var(--accent, #f88008); background: rgba(var(--accent-rgb, 248, 128, 8), 0.22); color: var(--hi, #fff8f0); }
 #hud #pin.on svg { fill: currentColor; }
-#hud #star, #hud #end, #copied { flex: none; }
+#hud #star, #hud #end, #hud #proj, #copied { flex: none; }
+#hud #proj { max-width: 128px; height: 22px; padding: 0 6px; border: 1px solid rgba(var(--accent-rgb, 63, 224, 208), 0.38); border-radius: 4px; background: var(--code-bg, #141517); color: var(--dim, #8f7a66); font: inherit; font-size: 11px; cursor: pointer; outline: none; text-overflow: ellipsis; }
+#hud #proj.assigned { border-color: rgba(var(--accent-rgb, 63, 224, 208), 0.72); background: rgba(var(--accent-rgb, 63, 224, 208), 0.14); color: var(--accent, #3fe0d0); font-weight: 600; }
+#hud #proj:hover, #hud #proj:focus-visible { border-color: var(--accent, #3fe0d0); color: var(--hi, #fff8f0); }
+#hud #proj option { background: var(--bg, #141517); color: var(--txt, #e2ded2); font-weight: 400; }
 /* The AI session's context (a bar, as the Mac's) and today's counts; the counts give way first in a narrow window. */
 #ctx, #counts { flex: none; color: var(--txt, #f5ebe0); font-size: 10.5px; white-space: nowrap; }
 #ctx { display: inline-flex; align-items: center; gap: 6px; }
