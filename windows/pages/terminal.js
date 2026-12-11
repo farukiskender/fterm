@@ -403,6 +403,25 @@
     return [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', key].filter(Boolean).join('+');
   };
   let lastWordDelAt = 0;
+  let termDataSeq = 0;
+  let smartEscTimer = null;
+  function bufferWantsEsc() {
+    if (info && info.status === 'busy') return true;
+    try {
+      const buf = term.buffer.active;
+      if (buf.type === 'alternate') return true;
+      const start = Math.max(0, buf.baseY + buf.cursorY - 12);
+      const end = Math.min(buf.length - 1, buf.baseY + term.rows);
+      let sample = '';
+      for (let i = start; i <= end; i++) {
+        const l = buf.getLine(i);
+        if (l) sample += l.translateToString(true) + '\n';
+      }
+      return /\b(esc\s+to\s+(cancel|close|exit|back|dismiss|quit)|press\s+esc)\b/i.test(sample);
+    } catch {
+      return false;
+    }
+  }
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
     const k = e.key.toLowerCase();
@@ -428,20 +447,33 @@
     // whatever runs here (held, it only hides once); the close keys type a real Esc instead, as the Esc key would. An
     // IME's Esc comes as "Process", never as Escape.
     const plainEsc = e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
-    if (keys.escClose) {
-      if (plainEsc) {
+    if (plainEsc) {
+      if (e.repeat) {
         e.preventDefault();
-        lastEsc = -1;
-        if (!e.repeat) atl.send('term:escClose');
         return false;
       }
-      if (combo && combo === keys.closePane) {
+      if (!keys.escClose && agyRewind()) {
         e.preventDefault();
-        if (!agyRewind()) term.input('\x1b', true);
         return false;
       }
-    } else if (plainEsc && !e.repeat && agyRewind()) {
+      // Smart Esc: send Esc to the PTY first; if nothing inside the terminal reacts within 120ms, close/hide the terminal.
       e.preventDefault();
+      lastEsc = -1;
+      clearTimeout(smartEscTimer);
+      if (bufferWantsEsc()) {
+        term.input('\x1b', true);
+        return false;
+      }
+      const seqBefore = termDataSeq;
+      term.input('\x1b', true);
+      smartEscTimer = setTimeout(() => {
+        if (termDataSeq === seqBefore) atl.send('term:escClose');
+      }, 120);
+      return false;
+    }
+    if (keys.escClose && combo && combo === keys.closePane) {
+      e.preventDefault();
+      if (!agyRewind()) term.input('\x1b', true);
       return false;
     }
     // Left unhandled, the app's keys reach its menu instead of the shell. Antigravity approves its subagents' steps with
@@ -472,7 +504,10 @@
     if (!e.ctrlKey || e.altKey) return true;
     return k !== 'v';
   });
-  atl.on('term:data', (data) => term.write(data));
+  atl.on('term:data', (data) => {
+    if (data && data.length) termDataSeq++;
+    term.write(data);
+  });
   // Its end, said as the Mac's window says it (processTerminated): a chat's when an AI was what ran in it last, else a
   // terminal's.
   let wasAI = false;
@@ -781,6 +816,7 @@
     tick();
     drawAcct(i.acct, i.status);
     if (!projectsLoaded) loadProjects();
+    else if (lastProjectsData) renderProjects(lastProjectsData);
     fitHud();
   });
   // ---------- the Claude account (spec 4 to 7; the Mac's AccountChip and AccountNoteBar) ----------
@@ -964,12 +1000,16 @@
   const projEl = document.getElementById('proj');
   let projectsLoaded = false;
   const chatId = () => window.__chatId || info.chatId || null;
+  const projectKeys = () => [info && info.sessionId, info && info.convId, chatId()].filter(Boolean);
+  let lastProjectsData = null;
   function renderProjects(data) {
     if (!projEl) return;
+    if (data) lastProjectsData = data;
+    const d = data || lastProjectsData;
     projectsLoaded = true;
-    const list = data && Array.isArray(data.projects) ? data.projects : [];
-    const id = chatId();
-    const current = (id && data && data.chatProject && data.chatProject[id]) || '';
+    const list = d && Array.isArray(d.projects) ? d.projects : [];
+    const map = (d && d.chatProject) || {};
+    const current = projectKeys().map((k) => map[k]).find(Boolean) || '';
     projEl.textContent = '';
     const emptyOpt = document.createElement('option');
     emptyOpt.value = '';

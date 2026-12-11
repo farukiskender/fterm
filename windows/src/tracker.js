@@ -139,7 +139,7 @@ function createTracker({
     } catch {
       // ignore corrupt file
     }
-    return { projects: ['CepteFit', 'Orbiterm'], chatProject: {}, projectStats: {} };
+    return { projects: ['CepteFit', 'fterm'], chatProject: {}, projectStats: {} };
   }
 
   function atomicWriteJson(filePath, obj) {

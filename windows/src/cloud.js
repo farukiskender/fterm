@@ -7,7 +7,7 @@ function createCloud() {
     start: () => {},
     stop: () => {},
     kick: () => {},
-    json: () => ({ signedIn: false, offline: true }),
+    json: () => ({ signedIn: false, offline: true, version: require('../package.json').version }),
     handle: () => ({ error: 'offline' }),
     api: offline,
     social: offline,

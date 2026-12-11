@@ -1351,21 +1351,10 @@ app.on('web-contents-created', (_e, contents) => {
     if (input.type === 'keyDown' && Date.now() < keysShutUntil) e.preventDefault();
     if (input.key === 'Escape' && Date.now() < escMuteUntil) e.preventDefault();
   });
-  // Esc ends a tab or pane drag, or closes/hides the open terminal window without sending Esc to the pty.
+  // Esc ends a tab or pane drag; terminal Esc is handled smartly in pages/terminal.js (inner TUI first, then close).
   contents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.key === 'Escape') {
       if (tabdrag.cancel()) { e.preventDefault(); return; }
-      if (!input.control && !input.alt && !input.meta && !input.shift) {
-        for (const f of frames) {
-          for (const [, v] of f.views) {
-            if (v && v.webContents === contents) {
-              e.preventDefault();
-              f.win.close();
-              return;
-            }
-          }
-        }
-      }
     }
   });
   // A mouse button down in any of the app's pages (not Viktoria's own window): no cursor hold starts, and a running one
@@ -3963,7 +3952,7 @@ ipcMain.on('term:input', (e, data) => {
 // puts in front next.
 ipcMain.on('term:escClose', (e) => {
   const found = chatOf(e);
-  if (!found || !shortcuts.escCloses()) return;
+  if (!found) return;
   escMuteUntil = Date.now() + 500;
   closePane(found[0]);
 });
@@ -5875,7 +5864,7 @@ app.whenReady().then(() => {
   if (PROBE && app.dock) app.dock.hide();
   mascotAsset.init(); // the pak from an earlier run is hashed (off the main thread) before she may come up
   // Help › About Orbiterm: the name and the version (a staging build's says so, as the dashboard does).
-  app.setAboutPanelOptions({ applicationName: 'Orbiterm', applicationVersion: cloudVersion() });
+  app.setAboutPanelOptions({ applicationName: 'fterm', applicationVersion: cloudVersion() });
   buildMenu();
   createDashboard();
   if (!PROBE) {
@@ -6077,8 +6066,13 @@ app.whenReady().then(() => {
     return data;
   });
   ipcMain.handle('tracker:setChatProject', (e, chatId, projectName) => {
-    const resolvedId = chatId || (chatOf(e)?.[0] ?? null);
-    const data = tracker.setChatProject(resolvedId, projectName);
+    const found = chatOf(e);
+    const resolvedId = chatId || (found?.[0] ?? null);
+    const c = found?.[1] || (resolvedId ? chats.get(resolvedId) : null);
+    let data = tracker.setChatProject(resolvedId, projectName);
+    if (c && c.sessionId && c.sessionId !== resolvedId) {
+      data = tracker.setChatProject(c.sessionId, projectName);
+    }
     broadcastTrackerProjects(data);
     return data;
   });
