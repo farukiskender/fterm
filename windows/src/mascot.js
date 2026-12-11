@@ -428,11 +428,11 @@ function createMascot(o) {
 
   // The hit test, 30 times a second: the cursor is over her (her rect, 8 px around it) or not.
   function updateHitTest() {
-    if (!shown || !alive() || !panelB) return;
+    if (!shown || asleep || !alive() || !panelB) return;
     // Held or held by the cursor hold: her window takes the clicks (a press ends the hold), whatever is under it.
     if (isDragging || cursorHeld) return setIgnore(false);
     if (!hitRect) return setIgnore(true);
-    const c = screen.getCursorScreenPoint(), z = zoom();
+    const c = screen.getCursorScreenPoint(), z = lastZ || 1;
     const x = (c.x - panelB.x) / z, y = (c.y - panelB.y) / z;
     setIgnore(!(x >= hitRect.x - 8 && x <= hitRect.x + hitRect.w + 8 && y >= hitRect.y - 8 && y <= hitRect.y + hitRect.h + 8));
   }
@@ -443,6 +443,7 @@ function createMascot(o) {
   function endDragState() {
     isDragging = false;
     dragCrossed = false;
+    if (dragT) { clearInterval(dragT); dragT = null; }
     updateHitTest();
   }
 
@@ -450,6 +451,7 @@ function createMascot(o) {
   function resetPointer() {
     isDragging = false;
     dragCrossed = false;
+    if (dragT) { clearInterval(dragT); dragT = null; }
     hitRect = null;
     releaseCursor();
     ignoring = true;
@@ -539,8 +541,7 @@ function createMascot(o) {
         pushTerminalsNow();
       }, 1000);
     }
-    if (!hitT) hitT = setInterval(updateHitTest, 33);
-    if (!dragT) dragT = setInterval(dragTick, 16);
+    if (!hitT) hitT = setInterval(updateHitTest, 50);
   }
 
   function stopTimers() {
@@ -901,6 +902,8 @@ function createMascot(o) {
         }
         isDragging = on;
         dragCrossed = false;
+        if (on) { if (!dragT) dragT = setInterval(dragTick, 16); }
+        else if (dragT) { clearInterval(dragT); dragT = null; }
         updateHitTest();
         return true;
       }

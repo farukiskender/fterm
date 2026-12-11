@@ -386,10 +386,11 @@
   function syncCards(savedN) {
     const box = $('sessions');
     const q = query.trim().toLowerCase();
+    const cardMap = new Map(cards.map((x) => [x.id, x]));
     let shown = 0;
     for (const el of box.children) {
       const key = el.dataset.key;
-      const c = cards.find((x) => x.id === key);
+      const c = cardMap.get(key);
       const front = !!c && ((!!activeId && (c.id === activeId || c.conv === activeId)) || (!!activeAlt && (c.id === activeAlt || c.conv === activeAlt)));
       el.classList.toggle('front', front);
       const miss = !!q && !el.textContent.toLowerCase().includes(q);
@@ -401,9 +402,12 @@
         el.setAttribute('role', 'button');
       }
       const fav = !!c && cardFav(c);
-      if (c) el.setAttribute('aria-label', `${c.title || c.name}, ${aiFull(c.tool)}, ${STW[c.st] || 'ended'}${fav ? ', favorite' : ''}`);
+      if (c) {
+        const lbl = `${c.title || c.name}, ${aiFull(c.tool)}, ${STW[c.st] || 'ended'}${fav ? ', favorite' : ''}`;
+        if (el.__aria !== lbl) { el.__aria = lbl; el.setAttribute('aria-label', lbl); }
+      }
       // A starred chat's card carries the amber star by its name (a glyph, not the colour alone).
-      const nm = el.querySelector('.ch .nm');
+      const nm = el.__nm || (el.__nm = el.querySelector('.ch .nm'));
       let cf = el.querySelector('.cfav');
       if (fav && nm && !cf) {
         cf = document.createElement('span');
@@ -543,10 +547,22 @@
     if (button && button.dataset.act === 'open') return openFolder();
     const tr = e.target.closest('.sl-row.term');
     if (tr) return post({ type: 'showTerminal', id: tr.dataset.term });
+    const guardClick = (() => {
+      const last = (root.__openGuard || (root.__openGuard = new Map()));
+      return (k, ms = 500) => {
+        const now = Date.now();
+        if (now - (last.get(k) || 0) < ms) return false;
+        last.set(k, now);
+        return true;
+      };
+    })();
     const empty = e.target.closest('.sl-empty');
-    if (empty && button) return post({ type: 'newTerminal', cwd: empty.closest('.sl-grp').dataset.cwd });
+    if (empty && button) {
+      const cwd = empty.closest('.sl-grp').dataset.cwd;
+      return guardClick(`new:${cwd}`) ? post({ type: 'newTerminal', cwd }) : undefined;
+    }
     const wth = e.target.closest('.sl-wth');
-    if (wth) return button && button.dataset.act === 'new' ? post({ type: 'newTerminal', cwd: wth.dataset.cwd }) : undefined;
+    if (wth) return button && button.dataset.act === 'new' && guardClick(`new:${wth.dataset.cwd}`) ? post({ type: 'newTerminal', cwd: wth.dataset.cwd }) : undefined;
     const r = e.target.closest('.sl-row');
     if (r && e.target.classList.contains('sl-ren')) return;
     if (r) {
@@ -557,12 +573,12 @@
       // misses its key doesn't open a chat (and start its AI). Else a click opens it.
       if (e.shiftKey) return pickUpTo(r.dataset.id);
       if (e.ctrlKey || e.metaKey || pickedChats.size) return pickChat(r.dataset.id);
-      return post({ type: 'open', id: r.dataset.id });
+      return guardClick(`open:${r.dataset.id}`, 700) ? post({ type: 'open', id: r.dataset.id }) : undefined;
     }
     const h = e.target.closest('.sl-fold');
     if (!h) return;
     const act = button && button.dataset.act;
-    if (act === 'new') return post({ type: 'newTerminal', cwd: h.dataset.cwd });
+    if (act === 'new') return guardClick(`new:${h.dataset.cwd}`) ? post({ type: 'newTerminal', cwd: h.dataset.cwd }) : undefined;
     if (act === 'wt') return post({ type: 'newWorktree', cwd: h.dataset.cwd });
     if (act === 'archive') return archiveFolder(h.dataset.key);
     if (e.ctrlKey || e.metaKey || e.shiftKey) return pick(h.dataset.key);
@@ -846,24 +862,28 @@
     list[i].scrollIntoView({ block: 'nearest' });
   }
   root.addEventListener('keydown', (e) => {
+    const k = e.key;
+    if (k !== 'ArrowDown' && k !== 'ArrowUp' && k !== 'Enter' && k !== ' ' && k !== 'Escape') return;
     const el = e.target;
     if (el.closest('input')) return;
+    if (k === 'Escape') {
+      if (query) clearSearch();
+      return;
+    }
     const list = focusables();
     const i = list.indexOf(el);
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (k === 'ArrowDown' || k === 'ArrowUp') {
       if (i < 0 && !list.length) return;
       e.preventDefault();
-      focusAt(i < 0 ? 0 : i + (e.key === 'ArrowDown' ? 1 : -1), 1);
-    } else if (e.key === 'Enter' && i >= 0) {
+      focusAt(i < 0 ? 0 : i + (k === 'ArrowDown' ? 1 : -1), 1);
+    } else if (k === 'Enter' && i >= 0) {
       e.preventDefault();
       el.click();
-    } else if (e.key === ' ' && i >= 0) {
+    } else if (k === ' ' && i >= 0) {
       if (el.id === 'chats-fold') return;
       e.preventDefault();
       const r = el.getBoundingClientRect();
       openMenuFor(el, { x: Math.round(r.left + r.width / 2), y: Math.round(r.bottom) });
-    } else if (e.key === 'Escape' && query) {
-      clearSearch();
     }
   });
 
@@ -973,6 +993,7 @@
 
   // "5m", "2h": the times move on (only the words change; a drawing would lose the pointer's place).
   setInterval(() => {
+    if (document.hidden || document.documentElement.classList.contains('chats-closed')) return;
     for (const el of saved().querySelectorAll('.sl-row[data-m]')) {
       const a = el.querySelector('.age');
       if (a && el.dataset.m !== '') {

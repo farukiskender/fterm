@@ -255,7 +255,9 @@ window.PanelLayout = (() => {
     applyGrid();
   }
 
-  function placeGridSashes() {
+  let sashRaf = 0;
+  function placeGridSashesNow() {
+    sashRaf = 0;
     const off = narrow() || app.classList.contains('cloud-mode') || app.classList.contains('git-mode');
     const rect = (id) => {
       const el = document.getElementById(id);
@@ -272,6 +274,10 @@ window.PanelLayout = (() => {
     put(grid.right, map && right ? { x: map.right, y: right.top, w: right.left - map.right, h: right.height } : null);
     put(grid.bottom, map && bottom ? { x: bottom.left, y: map.bottom, w: bottom.width, h: bottom.top - map.bottom } : null);
     put(grid.sess, ses && map ? { x: ses.right, y: ses.top, w: map.left - ses.right, h: ses.height } : null);
+  }
+  function placeGridSashes() {
+    if (sashRaf) return;
+    sashRaf = requestAnimationFrame(placeGridSashesNow);
   }
   const ro = new ResizeObserver(() => placeGridSashes());
   for (const id of ['chats', 'mapwrap', 'right', 'bottom']) {

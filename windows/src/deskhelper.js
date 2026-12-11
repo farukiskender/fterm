@@ -95,6 +95,15 @@ public static class AtlDesk {
     int left = GetSystemMetrics(23) != 0 ? 0x02 : 0x01;
     return (Down(0x10) ? "1" : "0") + " " + (Down(0x1B) ? "1" : "0") + " " + (Down(left) ? "1" : "0");
   }
+
+  public static string Fg() {
+    IntPtr fg = GetForegroundWindow();
+    if (fg == IntPtr.Zero) return "";
+    uint fpid = 0;
+    GetWindowThreadProcessId(fg, out fpid);
+    if (fpid == 0) return "";
+    try { return System.Diagnostics.Process.GetProcessById((int)fpid).ProcessName; } catch { return ""; }
+  }
 }`;
 
 function createDesk() {
@@ -181,6 +190,7 @@ function createDesk() {
       '    if ($p[0] -eq "W") { $out = [AtlDesk]::Wins() }',
       '    elseif ($p[0] -eq "H") { $out = [AtlDesk]::Hold([int]$p[1], [int]$p[2], [int]$p[3]) + "`n" }',
       '    elseif ($p[0] -eq "K") { $out = [AtlDesk]::Keys() + "`n" }',
+      '    elseif ($p[0] -eq "F") { $out = [AtlDesk]::Fg() + "`n" }',
       '  } catch {}',
       '  [Console]::Out.Write($out + "end`n")',
       '  [Console]::Out.Flush()',
@@ -198,11 +208,12 @@ function createDesk() {
     child.stdout.on('data', (d) => {
       if (ps !== child) return;
       buf += d.toString('utf8');
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        onLine(buf.slice(0, i).replace(/\r$/, ''));
-        buf = buf.slice(i + 1);
+      let pos = 0, i;
+      while ((i = buf.indexOf('\n', pos)) >= 0) {
+        onLine(buf.slice(pos, i).replace(/\r$/, ''));
+        pos = i + 1;
       }
+      if (pos > 0) buf = buf.slice(pos);
     });
     child.on('error', (e) => {
       if (ps === child) {
@@ -287,6 +298,11 @@ function createDesk() {
         if (p.length !== 3 || !p.every((v) => v === '0' || v === '1')) return null;
         return { shift: p[0] === '1', esc: p[1] === '1', button: p[2] === '1' };
       });
+    },
+    // Foreground window process name (for tracker.js), reusing persistent AtlDesk instead of spawning PowerShell every 10s.
+    foreground() {
+      if (!WIN || dead) return Promise.resolve(null);
+      return ask('F', 'F').then((lines) => (lines && lines[0] ? String(lines[0]).trim() : null));
     },
     // Ends with its input; a later start() makes a new one.
     stop() {

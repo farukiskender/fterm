@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const fsp = fs.promises;
 const path = require('path');
 const os = require('os');
 const net = require('net');
@@ -216,16 +217,17 @@ function getSqlJs() {
 async function withSqlite(conn, fn, persist = false) {
   const SQL = await getSqlJs();
   const filePath = conn.filePath;
-  if (!filePath) throw new Error('SQLite dosya yolu belirtilmedi.');
-  const buf = fs.existsSync(filePath) ? fs.readFileSync(filePath) : null;
+  if (!filePath) throw new Error('SQLite file path not specified.');
+  let buf = null;
+  try { buf = await fsp.readFile(filePath); } catch {}
   const db = buf ? new SQL.Database(buf) : new SQL.Database();
   try {
     const res = await fn(db);
     if (persist) {
       const exported = db.export();
       const tmp = `${filePath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, Buffer.from(exported));
-      fs.renameSync(tmp, filePath);
+      await fsp.writeFile(tmp, Buffer.from(exported));
+      await fsp.rename(tmp, filePath);
     }
     return res;
   } finally {
@@ -872,7 +874,7 @@ async function exportBackup(conn, filePath) {
       });
     }
 
-    fs.writeFileSync(filePath, lines.join('\n'), 'utf8');
+    await fsp.writeFile(filePath, lines.join('\n'), 'utf8');
     return { ok: true, filePath, tables: exportedCount };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
@@ -882,9 +884,9 @@ async function exportBackup(conn, filePath) {
 async function restoreBackup(conn, filePath) {
   try {
     if (conn.type === 'qdrant' || conn.type === 'chroma') {
-      return { ok: false, error: 'Vector veritabanlarına SQL yedeği geri yüklenemez.' };
+      return { ok: false, error: 'SQL backup restore is not supported for vector databases.' };
     }
-    const sqlText = fs.readFileSync(filePath, 'utf8');
+    const sqlText = await fsp.readFile(filePath, 'utf8');
     return await runQuery(conn, sqlText);
   } catch (err) {
     return { ok: false, error: err.message || String(err) };

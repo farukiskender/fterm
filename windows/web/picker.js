@@ -473,17 +473,11 @@
     const pk = root.querySelector('.pk');
     if (!pk || root.classList.contains('closing')) return;
     window.Worktree?.close();
-    pk.classList.remove('crt-on');
-    void pk.offsetWidth;
-    pk.classList.add('crt-off');
     root.querySelector('.pk-ctx')?.remove();
-    root.classList.add('closing');
-    setTimeout(() => {
-      root.classList.remove('on', 'around', 'assigning', 'closing');
-      root.innerHTML = '';
-      st = null;
-      done && done();
-    }, 430);
+    root.classList.remove('on', 'around', 'assigning', 'closing');
+    root.innerHTML = '';
+    st = null;
+    done && done();
   }
 
   addEventListener('keydown', (e) => {

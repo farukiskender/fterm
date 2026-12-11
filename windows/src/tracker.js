@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const fsp = fs.promises;
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
@@ -74,6 +75,7 @@ function createTracker({
   getWorkspaceDirs,
   isAppFocused,
   isAiActive,
+  getForegroundProcess,
   idleThresholdSec = 60,
   pollMs = 10000,
 }) {
@@ -100,7 +102,9 @@ function createTracker({
     return path.join(trackerDir, `${dateStr}.json`);
   }
 
+  const dayCache = new Map();
   function loadDay(dateStr) {
+    if (dateStr !== currentDate && dayCache.has(dateStr)) return dayCache.get(dateStr);
     try {
       const p = dayPath(dateStr);
       if (fs.existsSync(p)) {
@@ -108,7 +112,7 @@ function createTracker({
         const hourly = Array.isArray(parsed.hourly) && parsed.hourly.length === 24
           ? parsed.hourly.map((n) => Number(n) || 0)
           : Array(24).fill(0);
-        return {
+        const out = {
           date: dateStr,
           inAppSec: Number(parsed.inAppSec) || 0,
           terminalOpenSec: Number(parsed.terminalOpenSec) || 0,
@@ -119,11 +123,15 @@ function createTracker({
           apps: parsed.apps && typeof parsed.apps === 'object' ? parsed.apps : {},
           hourly,
         };
+        if (dateStr !== currentDate) dayCache.set(dateStr, out);
+        return out;
       }
     } catch {
       // ignore corrupt file
     }
-    return emptyDay(dateStr);
+    const empty = emptyDay(dateStr);
+    if (dateStr !== currentDate) dayCache.set(dateStr, empty);
+    return empty;
   }
 
   function loadProjects() {
@@ -131,7 +139,7 @@ function createTracker({
       if (fs.existsSync(projectsPath)) {
         const parsed = JSON.parse(fs.readFileSync(projectsPath, 'utf8'));
         return {
-          projects: Array.isArray(parsed.projects) ? parsed.projects : ['CepteFit', 'Orbiterm'],
+          projects: Array.isArray(parsed.projects) ? parsed.projects : ['CepteFit', 'fterm'],
           chatProject: parsed.chatProject && typeof parsed.chatProject === 'object' ? parsed.chatProject : {},
           projectStats: parsed.projectStats && typeof parsed.projectStats === 'object' ? parsed.projectStats : {},
         };
@@ -149,37 +157,57 @@ function createTracker({
     fs.renameSync(tmp, filePath);
   }
 
-  function saveProjectsFile() {
+  let writeChain = Promise.resolve();
+  function atomicWriteJsonAsync(filePath, obj) {
+    const payload = JSON.stringify(obj, null, 2);
+    writeChain = writeChain.then(async () => {
+      try {
+        await fsp.mkdir(trackerDir, { recursive: true });
+        const tmp = `${filePath}.${process.pid}.tmp`;
+        await fsp.writeFile(tmp, payload, 'utf8');
+        await fsp.rename(tmp, filePath);
+      } catch {}
+    });
+  }
+
+  function saveProjectsFile(sync = false) {
     try {
-      atomicWriteJson(projectsPath, projectsData);
+      if (sync) atomicWriteJson(projectsPath, projectsData);
+      else atomicWriteJsonAsync(projectsPath, projectsData);
       projectsDirty = false;
     } catch {
       // ignore write errors
     }
   }
 
-  function flush() {
+  function flush(sync = false) {
     if (dirty) {
       try {
-        atomicWriteJson(dayPath(currentDate), currentData);
+        if (sync) atomicWriteJson(dayPath(currentDate), currentData);
+        else atomicWriteJsonAsync(dayPath(currentDate), currentData);
         dirty = false;
       } catch {
         // ignore write errors
       }
     }
-    if (projectsDirty) saveProjectsFile();
+    if (projectsDirty) saveProjectsFile(sync);
   }
 
-  function flushLogSegment() {
+  function flushLogSegment(sync = false) {
     if (!activeSeg || activeSeg.durSec <= 0) return;
-    try {
-      if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
-      const logFile = path.join(logsDir, `${currentDate}.jsonl`);
-      fs.appendFileSync(logFile, JSON.stringify(activeSeg) + '\n', 'utf8');
-    } catch {
-      // ignore log write errors
-    }
+    const line = JSON.stringify(activeSeg) + '\n';
+    const logFile = path.join(logsDir, `${currentDate}.jsonl`);
     activeSeg = null;
+    if (sync) {
+      try {
+        if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
+        fs.appendFileSync(logFile, line, 'utf8');
+      } catch {}
+    } else {
+      fsp.mkdir(logsDir, { recursive: true })
+        .then(() => fsp.appendFile(logFile, line, 'utf8'))
+        .catch(() => {});
+    }
   }
 
   function recordSegment(kind, target, project) {
@@ -265,30 +293,38 @@ function createTracker({
 
     if (psRunning) return;
     psRunning = true;
+    const recordOutApp = (procName) => {
+      psRunning = false;
+      if (stopped) return;
+      rolloverIfNeeded();
+      const name = procName || 'unknown';
+      const hrNow = new Date().getHours();
+      currentData.outAppSec += stepSec;
+      if (aiActive) currentData.aiActiveSec += stepSec;
+      currentData.hourly[hrNow] = (currentData.hourly[hrNow] || 0) + stepSec;
+      currentData.apps[name] = (currentData.apps[name] || 0) + stepSec;
+      recordSegment('external_app', name, null);
+      dirty = true;
+    };
+    if (typeof getForegroundProcess === 'function') {
+      Promise.resolve(getForegroundProcess())
+        .then((name) => recordOutApp(name ? String(name) : 'unknown'))
+        .catch(() => recordOutApp('unknown'));
+      return;
+    }
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', PS_SCRIPT],
       { timeout: Math.max(2000, pollMs - 500), windowsHide: true },
       (err, stdout) => {
-        psRunning = false;
-        if (stopped) return;
-        rolloverIfNeeded();
         let procName = 'unknown';
         if (!err && stdout) {
           try {
             const info = JSON.parse(stdout.trim());
             if (info && info.processName) procName = String(info.processName);
-          } catch {
-            // ignore parse error
-          }
+          } catch {}
         }
-        const hrNow = new Date().getHours();
-        currentData.outAppSec += stepSec;
-        if (aiActive) currentData.aiActiveSec += stepSec;
-        currentData.hourly[hrNow] = (currentData.hourly[hrNow] || 0) + stepSec;
-        currentData.apps[procName] = (currentData.apps[procName] || 0) + stepSec;
-        recordSegment('external_app', procName, null);
-        dirty = true;
+        recordOutApp(procName);
       }
     );
   }
@@ -450,8 +486,8 @@ function createTracker({
     stopped = true;
     clearInterval(pollTimer);
     clearInterval(flushTimer);
-    flushLogSegment();
-    flush();
+    flushLogSegment(true);
+    flush(true);
   }
 
   const pollTimer = setInterval(tick, pollMs);

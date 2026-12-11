@@ -746,11 +746,22 @@ function applyModes() {
 // What the user can see decides the work: the app reports whether the dashboard is visible and in front;
 // a hidden page pauses CSS animations and the 3D view. `covered` (the Mac only): one of the app's chat windows lies over
 // nearly all of the dashboard, so the map can't be seen though the window is (attack.js holds the ship back then).
+let lastVis = { visible: true, focused: true, covered: false };
+let localMapCovers = 0;
+function applyMapVisibility() {
+  const cov = lastVis.covered || localMapCovers > 0;
+  document.documentElement.classList.toggle('paused', !lastVis.visible);
+  document.documentElement.classList.toggle('behind', lastVis.visible && !lastVis.focused);
+  document.documentElement.classList.toggle('covered', lastVis.visible && cov);
+  map('activity', lastVis.visible, lastVis.focused, cov);
+}
+window.__setMapCovered = (on) => {
+  localMapCovers = Math.max(0, localMapCovers + (on ? 1 : -1));
+  applyMapVisibility();
+};
 function setVisibility(visible, focused, covered) {
-  document.documentElement.classList.toggle('paused', !visible);
-  document.documentElement.classList.toggle('behind', visible && !focused);
-  document.documentElement.classList.toggle('covered', visible && !!covered);
-  map('activity', visible, focused, covered);
+  lastVis = { visible: !!visible, focused: !!focused, covered: !!covered };
+  applyMapVisibility();
   if (visible) showHeld();
 }
 // Power save (the app decides and keeps it: PowerSaver.swift, the Windows app's power.js): the switch at the map's top
@@ -1064,8 +1075,7 @@ function setNum(id, value, fmt) {
   n.to = value;
   n.t0 = performance.now();
   el.classList.remove('bump');
-  void el.offsetWidth;
-  el.classList.add('bump');
+  requestAnimationFrame(() => el.classList.add('bump'));
   if (!numFrame) numFrame = requestAnimationFrame(tickNums);
 }
 // Runs only while some number is still rolling to its new value.
@@ -2291,7 +2301,13 @@ $('log').addEventListener('click', (e) => {
   const ln = e.target.closest('.ln');
   if (ln && ln.dataset.sid) focusSession(ln.dataset.sid);
 });
-$('newchat').addEventListener('click', () => native({ type: 'newTerminal' }));
+let lastNewChatClick = 0;
+$('newchat').addEventListener('click', () => {
+  const now = Date.now();
+  if (now - lastNewChatClick < 400) return;
+  lastNewChatClick = now;
+  native({ type: 'newTerminal' });
+});
 
 // Shared with orbit.js.
 window.RADAR = { CAT, CATS, STATUS, FONT, MAPQ, sessColor, colorIndex, sessName, hexA, fmtTok, fmtUsd, fmtDur, clock, ago, clipT, esc, ctxColor, focusSession, sessionTip, agentTip, stationTip, terminalTip, openTerminal, showTip, hideTip };

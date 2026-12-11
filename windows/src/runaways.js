@@ -418,10 +418,10 @@ function createRunaways({ onChange, onRead, onPower, onDone }) {
     let buf = '', rows = [];
     ps.stdout.on('data', (d) => {
       buf += d.toString('utf8');
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).replace(/\r$/, '');
-        buf = buf.slice(i + 1);
+      let pos = 0, i;
+      while ((i = buf.indexOf('\n', pos)) >= 0) {
+        const line = buf.slice(pos, i).replace(/\r$/, '');
+        pos = i + 1;
         if (line.startsWith('power\t')) {
           const [, saver, pct] = line.split('\t');
           if (onPower) onPower({ saver: saver === '1', charge: Number(pct) >= 0 ? Number(pct) : null });
@@ -473,6 +473,7 @@ function createRunaways({ onChange, onRead, onPower, onDone }) {
           if (again || forNext.length) ask();
         }
       }
+      if (pos > 0) buf = buf.slice(pos);
     });
     // A reading, asked for now, or right after the one on its way (`again`). What waits for a reading requested after it
     // asked is answered by this one.

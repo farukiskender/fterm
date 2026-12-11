@@ -31,17 +31,33 @@ function shellFor() {
   return { file, args: ['-NoLogo'], run: (cmd) => ['-NoLogo', '-NoExit', '-Command', cmd] };
 }
 
-/** A program on PATH (with Windows' extensions), or null. */
+const whichCache = new Map();
+/** A program on PATH (with Windows' extensions), or null. Cached pure-JS scan on Windows (avoids sync where.exe). */
 function which(name) {
-  try {
-    // where.exe looks in its current folder before PATH: run from System32, a claude.exe or codex.cmd left in the app's
-    // own folder isn't taken for the real one.
-    const cwd = WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32') : undefined;
-    const out = execFileSync(WIN ? 'where.exe' : 'which', [name], { cwd, encoding: 'utf8', windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
-    return out.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || null;
-  } catch {
-    return null;
+  const key = String(name || '').toLowerCase();
+  if (!key) return null;
+  const hit = whichCache.get(key);
+  if (hit && Date.now() - hit.at < 60_000) return hit.val;
+  let val = null;
+  if (WIN) {
+    const dirs = (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
+    const hasExt = /\.[a-z0-9]+$/i.test(name);
+    const exts = hasExt ? [''] : (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean);
+    outer: for (const d of dirs) {
+      if (/^\\\\/.test(d)) continue;
+      for (const ext of exts) {
+        const p = path.join(d, name + ext);
+        try { if (fs.statSync(p).isFile()) { val = p; break outer; } } catch {}
+      }
+    }
+  } else {
+    try {
+      const out = execFileSync('which', [name], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+      val = out.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || null;
+    } catch {}
   }
+  whichCache.set(key, { val, at: Date.now() });
+  return val;
 }
 
 /** A shell-safe word: PowerShell's single quotes, or POSIX ones. */
@@ -100,15 +116,19 @@ function accountPrefix(dir) {
     : `env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN CLAUDE_CONFIG_DIR=${quote(dir)} `;
 }
 
+let tuiCache = { at: 0, val: null };
 /** The renderer the user picked in Claude Code (`/tui`, "tui" in its settings.json): "fullscreen", "default" or null. */
 function claudeTUI() {
+  const now = Date.now();
+  if (now - tuiCache.at < 10_000) return tuiCache.val;
   const dir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  let val = null;
   try {
     const tui = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')).tui;
-    return typeof tui === 'string' ? tui : null;
-  } catch {
-    return null;
-  }
+    val = typeof tui === 'string' ? tui : null;
+  } catch {}
+  tuiCache = { at: now, val };
+  return val;
 }
 
 /**

@@ -4,12 +4,13 @@
 // session's name and status from the dashboard's data.
 (() => {
   const css = () => getComputedStyle(document.documentElement);
-  const token = (k, d) => css().getPropertyValue(k).trim() || d;
+  const token = (k, d, cs) => (cs || css()).getPropertyValue(k).trim() || d;
   const palette = () => {
-    const a = (i) => token(`--a${i}`, undefined);
+    const cs = css();
+    const a = (i) => token(`--a${i}`, undefined, cs);
     return {
-      background: token('--code-bg', '#251200'), foreground: token('--code-fg', '#f5ebe0'), cursor: token('--code-cursor', '#f88008'),
-      cursorAccent: token('--caret-text', '#1a0d00'), selectionBackground: token('--selection', '#f88008'), selectionForeground: token('--selection-text', '#1a0d00'),
+      background: token('--code-bg', '#251200', cs), foreground: token('--code-fg', '#f5ebe0', cs), cursor: token('--code-cursor', '#f88008', cs),
+      cursorAccent: token('--caret-text', '#1a0d00', cs), selectionBackground: token('--selection', '#f88008', cs), selectionForeground: token('--selection-text', '#1a0d00', cs),
       black: a(0), red: a(1), green: a(2), yellow: a(3), blue: a(4), magenta: a(5), cyan: a(6), white: a(7),
       brightBlack: a(8), brightRed: a(9), brightGreen: a(10), brightYellow: a(11), brightBlue: a(12), brightMagenta: a(13), brightCyan: a(14), brightWhite: a(15),
     };
@@ -38,7 +39,7 @@
     '"MesloLGS NF", "CaskaydiaCove Nerd Font", "Cascadia Mono", Consolas, monospace';
   const term = new Terminal({
     fontFamily: stack(window.__termFamily),
-    fontSize: window.__termFont || 14, lineHeight: 1.1, ...cursor(), scrollback: 10000, allowProposedApi: true,
+    fontSize: window.__termFont || 14, lineHeight: 1.1, ...cursor(), scrollback: 4000, allowProposedApi: true,
     // Text never fades into its background (Claude's diffs paint lines green and red), as the Mac app's terminals do.
     minimumContrastRatio: 4.5, theme: palette(),
   });
@@ -59,11 +60,34 @@
     },
   };
   term.open(document.getElementById('term'));
-  try {
-    const webgl = new WebglAddon.WebglAddon();
-    webgl.onContextLoss(() => webgl.dispose());
-    term.loadAddon(webgl);
-  } catch {}
+  // Manage WebGL addon lifecycle so hidden/background terminals release GPU contexts (Chromium caps active contexts at ~16).
+  let webglAddon = null;
+  let webglDropTimer = null;
+  const attachWebgl = () => {
+    clearTimeout(webglDropTimer);
+    webglDropTimer = null;
+    if (webglAddon || document.hidden) return;
+    try {
+      const w = new WebglAddon.WebglAddon();
+      w.onContextLoss(() => {
+        if (webglAddon === w) webglAddon = null;
+        try { w.dispose(); } catch {}
+      });
+      term.loadAddon(w);
+      webglAddon = w;
+    } catch {}
+  };
+  const scheduleWebglDrop = () => {
+    if (!webglAddon || webglDropTimer) return;
+    webglDropTimer = setTimeout(() => {
+      webglDropTimer = null;
+      if (!document.hidden || !webglAddon) return;
+      const w = webglAddon;
+      webglAddon = null;
+      try { w.dispose(); } catch {}
+    }, 5000);
+  };
+  attachWebgl();
   // Paths: a text file Ctrl-clicked opens in Source Control's editor (the dashboard), at the line it names
   // ("main.js:12:4"); anything else in its app, as ⌘-click on the Mac. The app says which pieces of a line are files
   // (from the shell's folder when relative), joining one Claude wrapped onto the lines around it; only those underline.
@@ -116,20 +140,34 @@
     },
   });
   const size = () => ({ cols: term.cols, rows: term.rows });
-  const refit = () => {
-    try {
-      fit.fit();
-    } catch {}
+  let refitTimer = null;
+  const refitNow = () => {
+    if (document.hidden || !termEl.clientWidth || !termEl.clientHeight) return;
+    try { fit.fit(); } catch {}
   };
-  refit();
-  new ResizeObserver(refit).observe(document.getElementById('term'));
-  addEventListener('resize', refit);
+  const refit = () => {
+    if (document.hidden) return;
+    if (refitTimer) clearTimeout(refitTimer);
+    refitTimer = setTimeout(() => {
+      refitTimer = null;
+      requestAnimationFrame(refitNow);
+    }, 40);
+  };
+  refitNow();
+  new ResizeObserver(refit).observe(termEl);
   addEventListener('focus', () => {
+    attachWebgl();
     refit();
     term.focus();
-    loadProjects();
   });
-  document.addEventListener('visibilitychange', () => !document.hidden && refit());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      scheduleWebglDrop();
+    } else {
+      attachWebgl();
+      refitNow();
+    }
+  });
   addEventListener('themechange', () => Object.assign(term.options, { theme: palette(), ...cursor() }));
   // The terminals' font family changed in Settings ("" is back to the usual stack).
   atl.on('term:family', (f) => {
@@ -403,25 +441,60 @@
     return [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', key].filter(Boolean).join('+');
   };
   let lastWordDelAt = 0;
-  let termDataSeq = 0;
-  let smartEscTimer = null;
-  function bufferWantsEsc() {
-    if (info && info.status === 'busy') return true;
+  let smartEscPending = null;
+  let smartEscRaf = 0;
+  const screenMeta = () => {
+    const b = term.buffer.active;
+    return `${b.type}|${b.cursorX}|${b.cursorY}`;
+  };
+  const screenSnapshot = () => {
     try {
-      const buf = term.buffer.active;
-      if (buf.type === 'alternate') return true;
-      const start = Math.max(0, buf.baseY + buf.cursorY - 12);
-      const end = Math.min(buf.length - 1, buf.baseY + term.rows);
-      let sample = '';
-      for (let i = start; i <= end; i++) {
-        const l = buf.getLine(i);
-        if (l) sample += l.translateToString(true) + '\n';
+      const b = term.buffer.active;
+      const start = b.baseY;
+      const end = Math.min(b.length - 1, start + term.rows - 1);
+      const lines = [];
+      for (let y = start; y <= end; y++) {
+        const l = b.getLine(y);
+        lines.push(l ? l.translateToString(true) : '');
       }
-      return /\b(esc\s+to\s+(cancel|close|exit|back|dismiss|quit)|press\s+esc)\b/i.test(sample);
+      return `${b.type}|${b.cursorX}|${b.cursorY}|${lines.join('\n')}`;
     } catch {
-      return false;
+      return '';
     }
-  }
+  };
+  const cancelSmartEsc = () => {
+    if (!smartEscPending) return;
+    clearTimeout(smartEscPending.timer);
+    if (smartEscRaf) { cancelAnimationFrame(smartEscRaf); smartEscRaf = 0; }
+    smartEscPending = null;
+  };
+  term.onWriteParsed(() => {
+    if (!smartEscPending) return;
+    if (screenMeta() !== smartEscPending.meta) { cancelSmartEsc(); return; }
+    if (smartEscRaf) return;
+    smartEscRaf = requestAnimationFrame(() => {
+      smartEscRaf = 0;
+      if (smartEscPending && screenSnapshot() !== smartEscPending.before) cancelSmartEsc();
+    });
+  });
+  const triggerSmartEsc = () => {
+    if (info && info.status === 'busy') {
+      cancelSmartEsc();
+      term.input('\x1b', true);
+      return;
+    }
+    const before = smartEscPending ? smartEscPending.before : screenSnapshot();
+    const meta = smartEscPending ? smartEscPending.meta : screenMeta();
+    cancelSmartEsc();
+    term.input('\x1b', true);
+    const pending = { before, meta, timer: null };
+    pending.timer = setTimeout(() => {
+      if (smartEscPending !== pending) return;
+      smartEscPending = null;
+      if (screenSnapshot() === pending.before) atl.send('term:escClose');
+    }, 250);
+    smartEscPending = pending;
+  };
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
     const k = e.key.toLowerCase();
@@ -452,25 +525,13 @@
         e.preventDefault();
         return false;
       }
-      if (!keys.escClose && agyRewind()) {
-        e.preventDefault();
-        return false;
-      }
-      // Smart Esc: send Esc to the PTY first; if nothing inside the terminal reacts within 120ms, close/hide the terminal.
+      // Smart Esc: send Esc to PTY; if visible screen/cursor/buffer changes within 250ms, keep open; else close terminal.
       e.preventDefault();
       lastEsc = -1;
-      clearTimeout(smartEscTimer);
-      if (bufferWantsEsc()) {
-        term.input('\x1b', true);
-        return false;
-      }
-      const seqBefore = termDataSeq;
-      term.input('\x1b', true);
-      smartEscTimer = setTimeout(() => {
-        if (termDataSeq === seqBefore) atl.send('term:escClose');
-      }, 120);
+      triggerSmartEsc();
       return false;
     }
+    cancelSmartEsc();
     if (keys.escClose && combo && combo === keys.closePane) {
       e.preventDefault();
       if (!agyRewind()) term.input('\x1b', true);
@@ -504,9 +565,30 @@
     if (!e.ctrlKey || e.altKey) return true;
     return k !== 'v';
   });
+  window.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.repeat || e.key !== 'Escape' || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+    if (!findEl.hidden) { e.preventDefault(); closeFind(); return; }
+    const tag = (e.target && e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    e.preventDefault();
+    triggerSmartEsc();
+  });
+  const writeQueue = [];
+  let writeScheduled = false;
+  const flushWrites = () => {
+    writeScheduled = false;
+    if (!writeQueue.length) return;
+    const batch = writeQueue.length === 1 ? writeQueue[0] : writeQueue.join('');
+    writeQueue.length = 0;
+    term.write(batch);
+  };
   atl.on('term:data', (data) => {
-    if (data && data.length) termDataSeq++;
-    term.write(data);
+    if (!data) return;
+    writeQueue.push(data);
+    if (writeScheduled) return;
+    writeScheduled = true;
+    if (document.hidden) setTimeout(flushWrites, 80);
+    else requestAnimationFrame(flushWrites);
   });
   // Its end, said as the Mac's window says it (processTerminated): a chat's when an AI was what ran in it last, else a
   // terminal's.
@@ -713,7 +795,10 @@
   // The folder, the tool call's own words and the title give way on their own before that (the title slowest, and only
   // down to ten characters' worth).
   const DROPS = ['#spark', '#model', '#counts', '#cost', '#status .why', '#action', '#ctx'].map((s) => hudEl.querySelector(s));
-  const fitHud = () => {
+  let fitHudRaf = 0;
+  const fitHudNow = () => {
+    fitHudRaf = 0;
+    if (document.hidden || !hudEl.clientWidth) return;
     for (const el of DROPS) el.classList.remove('dropped');
     const cramped = () => hudEl.scrollWidth > hudEl.clientWidth || titleEl.clientWidth < Math.min(titleEl.scrollWidth, 72);
     acctEl.classList.remove('narrow');
@@ -724,22 +809,32 @@
     // The account's chip keeps its initial and chevron (spec 10): its words go before the title's room does.
     if (!acctEl.hidden && cramped()) acctEl.classList.add('narrow');
   };
+  const fitHud = () => {
+    if (document.hidden || fitHudRaf) return;
+    fitHudRaf = requestAnimationFrame(fitHudNow);
+  };
   new ResizeObserver(fitHud).observe(hudEl);
   // The status's and the tool call's clocks, every second (the Mac's header redraws as often).
   // A clock grown a digit fits the strip again.
+  const statusClockEl = statusEl.querySelector('.t');
+  const actionDurEl = actionEl.querySelector('.dur');
   const tick = () => {
+    if (document.hidden) return;
     const now = Date.now();
     const timed = ['busy', 'idle', 'waiting'].includes(info.status) && info.statusSince > 0;
     const a = info.action;
-    const t = statusEl.querySelector('.t'), dur = actionEl.querySelector('.dur');
-    const was = t.textContent.length + dur.textContent.length;
-    t.textContent = timed ? ` ${clock(now - info.statusSince)}` : '';
-    dur.textContent = a && a.since > 0 ? fmtDur(now - a.since) : '';
-    if (t.textContent.length + dur.textContent.length !== was) fitHud();
+    const was = statusClockEl.textContent.length + actionDurEl.textContent.length;
+    statusClockEl.textContent = timed ? ` ${clock(now - info.statusSince)}` : '';
+    actionDurEl.textContent = a && a.since > 0 ? fmtDur(now - a.since) : '';
+    if (statusClockEl.textContent.length + actionDurEl.textContent.length !== was) fitHud();
   };
   setInterval(tick, 1000);
   // The activity sparkline: a bar for each slice of time, the busiest the full height (the Mac's SparkView).
+  let lastSparkSig = '';
   const drawSpark = (values) => {
+    const sig = values.join(',');
+    if (sig === lastSparkSig) return;
+    lastSparkSig = sig;
     const max = Math.max(1, ...values);
     const bw = 96 / values.length;
     sparkEl.firstElementChild.innerHTML = values.map((v, x) => {
@@ -757,7 +852,7 @@
     toolStatus = i.toolStatus || null;
     if (info.status !== 'ended') wasAI = aiOn();
     titleEl.textContent = i.title || 'terminal';
-    document.title = `${i.title || 'terminal'} · Orbiterm`;
+    document.title = `${i.title || 'terminal'} · fterm`;
     const [label, color] = STATUS[i.status] || ['', '--dim'];
     // Why it waits (a permission, a question) after the label, as the Mac's footer has it, and as the status's tooltip.
     // Streamer mode leaves it out: it can name a file or a command.
@@ -784,8 +879,12 @@
       ctxEl.querySelector('.n').textContent = fmtTok(st.ctx) + (st.ctxMax > 0 ? ` / ${fmtTok(st.ctxMax)}` : '');
       // Its subagents at work after the counts, as the Mac's "⤷2".
       const agents = Math.trunc(Number(i.agentsRunning) || 0);
-      countsEl.innerHTML = `<b>${st.tools}</b><i> tools · </i><b>${st.web}</b><i> web · </i><b${st.errors > 0 ? ' class="err"' : ''}>${st.errors}</b><i> err</i>` +
+      const countsHtml = `<b>${st.tools}</b><i> tools · </i><b>${st.web}</b><i> web · </i><b${st.errors > 0 ? ' class="err"' : ''}>${st.errors}</b><i> err</i>` +
         (agents > 0 ? `<span class="ag"> · ⤷${agents}</span>` : '');
+      if (countsEl.__h !== countsHtml) {
+        countsEl.__h = countsHtml;
+        countsEl.innerHTML = countsHtml;
+      }
     }
     // The tool call the AI is on ("▸ Bash"), what it's doing and for how long, in its kind's colour. Streamer mode keeps
     // the name and the time only: what it's doing can name a file or a command.
@@ -1010,12 +1109,15 @@
     const list = d && Array.isArray(d.projects) ? d.projects : [];
     const map = (d && d.chatProject) || {};
     const current = projectKeys().map((k) => map[k]).find(Boolean) || '';
+    const items = current && !list.includes(current) ? [...list, current] : list;
+    const sig = `${current}\0${items.join('\0')}`;
+    if (projEl.__sig === sig) return;
+    projEl.__sig = sig;
     projEl.textContent = '';
     const emptyOpt = document.createElement('option');
     emptyOpt.value = '';
     emptyOpt.textContent = 'Project...';
     projEl.appendChild(emptyOpt);
-    const items = current && !list.includes(current) ? [...list, current] : list;
     for (const p of items) {
       const opt = document.createElement('option');
       opt.value = p;

@@ -473,10 +473,16 @@
     URL.revokeObjectURL(url);
   }
 
+  let trkCovering = false;
   function setVisible(show) {
-    view.hidden = !show;
-    navBtn.classList.toggle('active', show);
-    if (show) {
+    const next = !!show;
+    if (next !== trkCovering) {
+      trkCovering = next;
+      window.__setMapCovered?.(next);
+    }
+    view.hidden = !next;
+    navBtn.classList.toggle('active', next);
+    if (next) {
       syncPosition();
       refresh();
       if (!pollTimer) pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, 10000);

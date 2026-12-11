@@ -963,6 +963,9 @@ const firstPending = (t) => t.pending.values().next().value;
 // Calls per 20 s over the last 10 minutes, oldest first: a card's spark, from a session's buckets (spark, by 20 s slot).
 function spark30(buckets, now) {
   const k0 = Math.floor(now / 20_000), out = [];
+  if (buckets.size > 60) {
+    for (const k of buckets.keys()) if (k < k0 - 35) buckets.delete(k);
+  }
   for (let k = k0 - 29; k <= k0; k++) out.push(buckets.get(k) || 0);
   return out;
 }
@@ -2259,7 +2262,7 @@ class RadarEngine {
       } catch (e) {
         report(e);
       }
-    }, 50);
+    }, 400);
   }
 
   // Codex's approval requests still waiting for the user: its hook's, less those its own log says were answered.
@@ -2297,7 +2300,7 @@ class RadarEngine {
       } catch (e) {
         report(e);
       }
-    }, 50);
+    }, 400);
   }
 
   every(seconds, fn) {
@@ -2362,29 +2365,39 @@ class RadarEngine {
       this.pumpSoon(fp);
     });
     const codexSessions = path.join(process.env.CODEX_HOME || path.join(HOME, '.codex'), 'sessions');
+    let codexWatchTimer = null;
+    let codexWatchPending = new Set();
     watch('codex', codexSessions, { recursive: true }, (_event, name) => {
       if (!name || !String(name).endsWith('.jsonl') || this.stopped) return;
-      try {
-      const now = Date.now();
-      // A log no Codex follows yet: a new session's, begun with its first prompt. One still looking for its own looks now,
-      // not at its next 30 s look (its first approval would pass unseen), once a second at most.
-      const file = path.join(codexSessions, String(name));
-      const unclaimed = ![...this.others.values()].some((x) => x.log && path.resolve(x.log).toLowerCase() === path.resolve(file).toLowerCase());
-      // A conversation the chats list doesn't have yet: it looks once now (one that isn't a terminal's never gets
-      // there; the list's own look every two minutes takes care of the rest).
-      const conv = codexSession(file);
-      if (conv && !this.history.has(conv) && !this.codexAsked.has(conv)) {
-        this.codexAsked.add(conv);
-        this.historySoon();
-      }
-      for (const O of this.others.values()) if (O.tool === 'Codex' && O.endedAt === 0 && O.cwd) {
-        if (!O.log && unclaimed && now - (O.logChecked || 0) > 1000) O.logChecked = 0;
-        this.readCodexLog(O, O.cwd, O.firstTs, now);
-        const shown = this.otherStatus(O, now).status;
-        if (shown !== O.shown) { O.shown = shown; O.statusSince = now; this.stateDirty = true; }
-      }
-      this.publishState();
-      } catch (e) { report(e); }
+      codexWatchPending.add(String(name));
+      if (codexWatchTimer) return;
+      codexWatchTimer = setTimeout(() => {
+        codexWatchTimer = null;
+        if (this.stopped) return;
+        const names = [...codexWatchPending];
+        codexWatchPending.clear();
+        try {
+          const now = Date.now();
+          for (const nm of names) {
+            const file = path.join(codexSessions, nm);
+            const unclaimed = ![...this.others.values()].some((x) => x.log && path.resolve(x.log).toLowerCase() === path.resolve(file).toLowerCase());
+            const conv = codexSession(file);
+            if (conv && !this.history.has(conv) && !this.codexAsked.has(conv)) {
+              this.codexAsked.add(conv);
+              this.historySoon();
+            }
+            if (unclaimed) {
+              for (const O of this.others.values()) if (O.tool === 'Codex' && O.endedAt === 0 && O.cwd && !O.log && now - (O.logChecked || 0) > 1000) O.logChecked = 0;
+            }
+          }
+          for (const O of this.others.values()) if (O.tool === 'Codex' && O.endedAt === 0 && O.cwd) {
+            this.readCodexLog(O, O.cwd, O.firstTs, now);
+            const shown = this.otherStatus(O, now).status;
+            if (shown !== O.shown) { O.shown = shown; O.statusSince = now; this.stateDirty = true; }
+          }
+          this.publishState();
+        } catch (e) { report(e); }
+      }, 200);
     });
     watch('registry', this.registry, {}, () => this.registryChanged());
     // Another Claude account's folder: its registry (its chats come and go); the rest of it, the history included, is the
@@ -2401,8 +2414,9 @@ class RadarEngine {
       if (this.codexWaits.size && String(name || '').startsWith(path.basename(this.codexHooks.logDatabase))) this.codexWaitChanged();
     });
     watch('agy', path.join(HOME, '.gemini', 'antigravity-cli'), { recursive: true }, (_event, name) => {
-      this.agyChanged();
       const s = String(name || '');
+      if (s && !s.includes('conversation_summaries.db') && !s.endsWith('transcript.jsonl') && !s.includes('cli-') && !s.includes('.db')) return;
+      this.agyChanged();
       if (!s || s.includes('conversation_summaries.db') || s.endsWith('transcript.jsonl')) this.historySoon();
     });
     // Cursor's hooks events (cursorhooks.js), the moment its hook program writes them; its own transcripts, where its web
@@ -2435,7 +2449,7 @@ class RadarEngine {
       } catch (e) {
         report(e);
       }
-    }, 50);
+    }, 400);
   }
 
   registryChanged() {
@@ -2449,7 +2463,7 @@ class RadarEngine {
       } catch (e) {
         report(e);
       }
-    }, 50);
+    }, 400);
   }
 
   // ----- the chats list (the Mac's scanHistory) -----
@@ -2720,9 +2734,19 @@ class RadarEngine {
       for (const id of ids) {
         if (!SID.test(id)) continue;
         const file = path.join(root, key, id, 'meta.json');
-        let st, j;
+        let st;
         try {
           st = fs.statSync(file);
+        } catch {
+          continue;
+        }
+        const old = this.history.get(id);
+        if (old && old.tool === 'cursor' && old.fileMtime === st.mtimeMs && old.size === st.size) {
+          present.add(id);
+          continue;
+        }
+        let j;
+        try {
           j = JSON.parse(fs.readFileSync(file, 'utf8'));
         } catch {
           continue;
@@ -2731,8 +2755,10 @@ class RadarEngine {
         present.add(id);
         const cwd = path.resolve(j.cwd);
         const mtime = Math.max(int(j.updatedAtMs), st.mtimeMs);
-        const old = this.history.get(id);
-        if (old && old.mtime === mtime) continue;
+        if (old && old.mtime === mtime) {
+          old.fileMtime = st.mtimeMs;
+          continue;
+        }
         let title = String(str(j.title) || '').trim(), prompt = '';
         const transcript = path.join(this.cursorDir, 'projects', cursorProjectSlug(cwd), 'agent-transcripts', id, `${id}.jsonl`);
         try {
@@ -2754,7 +2780,7 @@ class RadarEngine {
           }
         } catch {}
         if (!title) title = prompt;
-        this.history.set(id, { id, path: file, cwd, mtime, size: st.size, title: clip(redact(title), 90), lastPrompt: clip(redact(prompt), 160), tool: 'cursor' });
+        this.history.set(id, { id, path: file, cwd, mtime, fileMtime: st.mtimeMs, size: st.size, title: clip(redact(title), 90), lastPrompt: clip(redact(prompt), 160), tool: 'cursor' });
         changed = true;
       }
     }
@@ -2782,6 +2808,10 @@ class RadarEngine {
     this.otherCalls.clear();
     this.otherChatsToday.clear();
     this.otherAgentsToday.clear();
+    if (this.agentHints) this.agentHints.clear();
+    if (this.externalBashAgent) this.externalBashAgent.clear();
+    if (this.codexAsked) this.codexAsked.clear();
+    if (typeof compactCache !== 'undefined' && compactCache) compactCache.clear();
     for (const O of this.others.values()) resetOther(O);
   }
 

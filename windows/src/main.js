@@ -148,7 +148,10 @@ const PROBE = RELEASE ? '' : process.env.ATL_PROBE || '';
 // (web/app.js's DEMO), without the chats list. With ORBITERM_DEMO_SHOT=<folder>, pictures of it land there (demoShots).
 const DEMO = !RELEASE && process.env.ORBITERM_DEMO === '1';
 // The pages still the release's own, checked before one loads: once they aren't, the guard signs nothing more.
+let pagesChecked = false;
 function checkPages() {
+  if (pagesChecked) return;
+  pagesChecked = true;
   if (guard && !sameFiles(WEB, builtFiles && builtFiles.web)) guard.lock();
 }
 
@@ -175,20 +178,46 @@ if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId('com.f
 const SETTINGS = path.join(app.getPath('userData'), 'settings.json');
 const settings = (() => {
   let data = {};
+  let saveTimer = null;
+  let dirty = false;
   try {
     data = JSON.parse(fs.readFileSync(SETTINGS, 'utf8'));
   } catch {}
+  const flushSync = () => {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (!dirty) return;
+    dirty = false;
+    try {
+      fs.mkdirSync(path.dirname(SETTINGS), { recursive: true });
+      const tmp = `${SETTINGS}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+      fs.renameSync(tmp, SETTINGS);
+    } catch (e) {
+      console.error('settings:', e.message);
+    }
+  };
+  const scheduleSave = () => {
+    dirty = true;
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      if (!dirty) return;
+      dirty = false;
+      const payload = JSON.stringify(data, null, 2);
+      const tmp = `${SETTINGS}.${process.pid}.tmp`;
+      fs.promises.mkdir(path.dirname(SETTINGS), { recursive: true })
+        .then(() => fs.promises.writeFile(tmp, payload))
+        .then(() => fs.promises.rename(tmp, SETTINGS))
+        .catch((e) => console.error('settings:', e.message));
+    }, 250);
+  };
   return {
     get: (k) => data[k],
     set(k, v) {
       data[k] = v;
-      try {
-        fs.mkdirSync(path.dirname(SETTINGS), { recursive: true });
-        fs.writeFileSync(SETTINGS, JSON.stringify(data, null, 2));
-      } catch (e) {
-        console.error('settings:', e.message);
-      }
+      scheduleSave();
     },
+    flushSync,
   };
 })();
 
@@ -274,10 +303,31 @@ const savers = createSavers({
 
 // The windows a worktree's delete ended and kept (onExit below); each leaves the set when it closes (openChatWindow).
 const keptWins = new Set();
+// Coalesce high-frequency PTY output chunks per terminal ID (~12ms / 64KB cap) to prevent IPC storms.
+const termOutBuf = new Map();
+const flushTermOut = (id) => {
+  const b = termOutBuf.get(id);
+  if (!b) return;
+  if (b.timer) clearTimeout(b.timer);
+  termOutBuf.delete(id);
+  if (b.chunks.length) send(chats.get(id)?.page, 'term:data', b.chunks.length === 1 ? b.chunks[0] : b.chunks.join(''));
+};
 const terminals = createTerminals({
   extraPath: savers.binDir,
-  onData: (id, data) => send(chats.get(id)?.page, 'term:data', data),
+  onData: (id, data) => {
+    if (!data) return;
+    let b = termOutBuf.get(id);
+    if (!b) {
+      b = { chunks: [], len: 0, timer: null };
+      termOutBuf.set(id, b);
+    }
+    b.chunks.push(data);
+    b.len += data.length;
+    if (b.len >= 65536) flushTermOut(id);
+    else if (!b.timer) b.timer = setTimeout(() => flushTermOut(id), 12);
+  },
   onExit(id) {
+    flushTermOut(id);
     const c = chats.get(id);
     if (c) {
       send(c.page, 'term:exit');
@@ -1541,7 +1591,7 @@ function createDashboard() {
   };
   dashView.webContents.once('did-finish-load', show);
   setTimeout(show, 4000);
-  const visibility = () => toDash(`visibility(${win.isVisible() && !win.isMinimized()}, ${!!BaseWindow.getFocusedWindow()})`);
+  const visibility = () => toDash(`visibility(${win.isVisible() && !win.isMinimized()}, ${!!BaseWindow.getFocusedWindow()}, ${isPinCovering()})`);
   for (const ev of ['focus', 'blur', 'minimize', 'restore', 'show', 'hide']) win.on(ev, () => setImmediate(visibility));
   for (const ev of ['focus', 'restore', 'show']) win.on(ev, pinAllToDash);
   for (const ev of ['focus', 'restore', 'show']) win.on(ev, () => noteWindows.pinAll());
@@ -1736,7 +1786,13 @@ function handleChats(msg) {
       return openSession(String(msg.id || ''), true);
     case 'newTerminal': {
       const d = dir();
-      if (d) openChatWindow({ cwd: d, claudeArgs: null, title: path.basename(d) });
+      if (d) {
+        const now = Date.now();
+        const key = d.toLowerCase();
+        if (now - (lastNewTermAt.get(key) || 0) < 500) return true;
+        lastNewTermAt.set(key, now);
+        openChatWindow({ cwd: d, claudeArgs: null, title: path.basename(d) });
+      }
       return true;
     }
     case 'reveal': {
@@ -2601,19 +2657,23 @@ function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!
     if (f.win.isVisible()) focusPane(f, id);
     return id;
   }
-  wc.once('did-finish-load', () => {
-    if (!show || f.win.isDestroyed() || f.win.isVisible()) return;
-    if (PROBE) return f.win.showInactive();
+  if (show && !PROBE) {
     if (modalOpen) {
       f.steppedAside = true;
-      return void pushWinOpen();
+      pushWinOpen();
+    } else {
+      pinToDash(f.win);
+      prepareWinForPin(f.win);
+      f.win.show();
+      f.win.focus();
+      touchTerminal(id);
+      pushWinOpen();
     }
-    pinToDash(f.win);
-    f.win.show();
-    f.win.focus();
-    focusPane(f, id);
-    touchTerminal(id);
-    pushWinOpen();
+  }
+  wc.once('did-finish-load', () => {
+    if (!show || f.win.isDestroyed()) return;
+    if (PROBE) return f.win.showInactive();
+    if (!modalOpen && f.win.isVisible() && f.win.isFocused()) focusPane(f, id);
   });
   return id;
 }
@@ -3657,6 +3717,7 @@ function undoClose() {
 function showChat(id) {
   const c = chats.get(id);
   if (!c || !c.win || c.win.isDestroyed()) return false;
+  prepareWinForPin(c.win);
   return showFrame(c.frame, id);
 }
 
@@ -3692,6 +3753,11 @@ function revealOutside(pid) {
   execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, timeout: 15_000 }, () => {});
 }
 
+const lastNewTermAt = new Map();
+const lastOpenSidAt = new Map();
+let isPinCovering = () => false;
+let prepareWinForPin = () => {};
+
 function openSession(sid, fork) {
   if (!sid) return false;
   const liveList = engine.live();
@@ -3710,8 +3776,12 @@ function openSession(sid, fork) {
     // Running in one of the app's windows (a terminal Claude was started in, a chat back from the last launch): its
     // live process decides first, then the window that opened the conversation.
     if (live && live.tab && chats.has(live.tab) && terminals.has(live.tab)) return showChat(live.tab);
-    for (const [id, c] of chats) if (c.sessionId === sid && terminals.has(id)) return showChat(id);
+    for (const [id, c] of chats) if (c.sessionId === sid && c.win && !c.win.isDestroyed()) return showChat(id);
   }
+  const now = Date.now();
+  const openKey = `${sid}:${fork ? 1 : 0}`;
+  if (now - (lastOpenSidAt.get(openKey) || 0) < 800) return true;
+  lastOpenSidAt.set(openKey, now);
   const cwd = engine.sessionCwd(sid) || (live && live.cwd);
   if (!cwd || !fs.existsSync(cwd)) {
     dialog.showMessageBox(dash || undefined, { type: 'warning', message: 'Project folder not found', detail: cwd || "Couldn't tell which folder this chat started in." });
@@ -4297,10 +4367,13 @@ function showOverlay(js, bounds, at) {
   if (!bounds) shipAnchor = null;
   over.setBounds(bounds || screen.getDisplayNearestPoint(at || screen.getCursorScreenPoint()).bounds);
   over.setAlwaysOnTop(true, 'pop-up-menu');
-  over.show();
-  over.focus();
-  if (overReady) run(over, js);
-  else overPending = js;
+  if (overReady) {
+    over.show();
+    over.focus();
+    run(over, js);
+  } else {
+    overPending = js;
+  }
   return true;
 }
 /**
@@ -4509,7 +4582,7 @@ function tellFocus() {
   toNotices(`focus(${focused})`);
   // The open chats are told again too (tellShowing; the API hears only a change): a chat pinned to the dashboard goes with it.
   if (panels.chats.size) tellShowing();
-  if (dash && !dash.isDestroyed()) toDash(`visibility(${dash.isVisible() && !dash.isMinimized()}, ${focused})`);
+  if (dash && !dash.isDestroyed()) toDash(`visibility(${dash.isVisible() && !dash.isMinimized()}, ${focused}, ${isPinCovering()})`);
 }
 app.on('browser-window-focus', tellFocus);
 // Going from one of the app's windows to another blurs the first before the second has focus.
@@ -5416,8 +5489,15 @@ ipcMain.handle('atl:post', async (e, name, body) => {
       case 'overlay':
         if (body.type === 'ready') {
           overReady = true;
-          if (overPending) run(over, overPending);
-          overPending = null;
+          if (overPending && over && !over.isDestroyed()) {
+            const pendingJs = overPending;
+            overPending = null;
+            over.show();
+            over.focus();
+            run(over, pendingJs);
+          } else {
+            overPending = null;
+          }
           return true;
         }
         // The page closed itself (Cancel, Esc, Done, a sheet's work done): the anchor has the keys again.
@@ -5884,6 +5964,7 @@ app.whenReady().then(() => {
     userDataDir: app.getPath('userData'),
     isAppFocused: () => (!!dash && !dash.isDestroyed() && dash.isFocused()) || !!focusedFrame(),
     isAiActive: () => engine.live().some((s) => s.status === 'busy'),
+    getForegroundProcess: () => attackDesk.foreground(),
     getFocusedChatId: () => {
       const f = focusedFrame();
       return (f && f.focus) ? f.focus : null;
@@ -5924,20 +6005,70 @@ app.whenReady().then(() => {
     return false;
   };
   let pinMoveTimer = null;
-  let pinSyncTimer = null;
-  const releasePinSync = () => {
-    clearTimeout(pinSyncTimer);
-    pinSyncTimer = setTimeout(() => { pinSyncing = false; }, 120);
+  const calcPinBounds = () => {
+    if (!dash || dash.isDestroyed()) return null;
+    const cb = dash.getContentBounds();
+    const z = (dashView && !dashView.webContents.isDestroyed()) ? dashView.webContents.getZoomFactor() : 1;
+    return {
+      x: Math.round(cb.x + pinRect.x * z),
+      y: Math.round(cb.y + pinRect.y * z),
+      width: Math.max(320, Math.round(pinRect.width * z)),
+      height: Math.max(240, Math.round(pinRect.height * z)),
+    };
+  };
+  isPinCovering = () => !!(pinEnabled && !pinPaused && activePinnedWin && !activePinnedWin.isDestroyed() && activePinnedWin.isVisible());
+  const pushPinVisibility = () => {
+    if (dash && !dash.isDestroyed()) {
+      toDash(`visibility(${dash.isVisible() && !dash.isMinimized()}, ${!!BaseWindow.getFocusedWindow()}, ${isPinCovering()})`);
+    }
+  };
+  const trackPinWin = (win) => {
+    if (pinTrackedWins.has(win)) return;
+    pinTrackedWins.add(win);
+    win.on('close', () => {
+      pinClosingWin = win;
+      if (activePinnedWin === win) activePinnedWin = null;
+      pushPinVisibility();
+      setTimeout(() => { if (pinClosingWin === win) pinClosingWin = null; }, 300);
+    });
+    win.on('closed', () => {
+      if (activePinnedWin === win) activePinnedWin = null;
+      if (pinClosingWin === win) pinClosingWin = null;
+      pushPinVisibility();
+    });
+    win.on('hide', () => {
+      if (!pinSyncing && !pinPaused && activePinnedWin === win) activePinnedWin = null;
+      pushPinVisibility();
+    });
+  };
+  prepareWinForPin = (win) => {
+    if (!win || win.isDestroyed()) return;
+    if (pinClosingWin === win) pinClosingWin = null;
+    if (!pinEnabled || pinPaused || !dash || dash.isDestroyed() || !dash.isVisible() || dash.isMinimized()) return;
+    if (!isTerminalFrameWin(win)) return;
+    const b = calcPinBounds();
+    if (!b) return;
+    trackPinWin(win);
+    pinSyncing = true;
+    try {
+      if (activePinnedWin && activePinnedWin !== win && !activePinnedWin.isDestroyed()) {
+        const prev = activePinnedWin;
+        activePinnedWin = null;
+        try { prev.setParentWindow(null); prev.hide(); } catch {}
+      }
+      win.setBounds(b);
+      if (win.getParentWindow() !== dash) win.setParentWindow(dash);
+      activePinnedWin = win;
+    } catch {}
+    finally { pinSyncing = false; }
+    pushPinVisibility();
   };
   const syncPinnedBounds = (win, focusWin = false, fromApply = false) => {
     if (!pinEnabled || pinPaused || (!fromApply && pinSyncing) || !win || win.isDestroyed() || !dash || dash.isDestroyed()) return;
     if (!dash.isVisible() || dash.isMinimized()) return;
-    const cb = dash.getContentBounds();
-    const z = (dashView && !dashView.webContents.isDestroyed()) ? dashView.webContents.getZoomFactor() : 1;
-    const x = Math.round(cb.x + pinRect.x * z);
-    const y = Math.round(cb.y + pinRect.y * z);
-    const width = Math.max(320, Math.round(pinRect.width * z));
-    const height = Math.max(240, Math.round(pinRect.height * z));
+    const b = calcPinBounds();
+    if (!b) return;
+    const { x, y, width, height } = b;
     const cur = win.getBounds();
     const sameBounds = Math.abs(cur.x - x) <= 2 && Math.abs(cur.y - y) <= 2 && Math.abs(cur.width - width) <= 2 && Math.abs(cur.height - height) <= 2;
     const sameParent = win.getParentWindow() === dash;
@@ -5949,7 +6080,8 @@ app.whenReady().then(() => {
       if (!win.isVisible()) win.showInactive();
       if (focusWin && !win.isFocused()) win.focus();
     } catch {}
-    finally { releasePinSync(); }
+    finally { pinSyncing = false; }
+    pushPinVisibility();
   };
   const applyPinToWin = (win, focusWin = true) => {
     if (!pinEnabled || pinPaused || pinSyncing || win === pinClosingWin || !isTerminalFrameWin(win) || !dash || dash.isDestroyed()) return;
@@ -5964,26 +6096,13 @@ app.whenReady().then(() => {
         activePinnedWin = null;
         try { prev.setParentWindow(null); prev.hide(); } catch {}
       }
-      if (!pinTrackedWins.has(win)) {
-        pinTrackedWins.add(win);
-        win.on('close', () => {
-          pinClosingWin = win;
-          if (activePinnedWin === win) activePinnedWin = null;
-          setTimeout(() => { if (pinClosingWin === win) pinClosingWin = null; }, 300);
-        });
-        win.on('closed', () => {
-          if (activePinnedWin === win) activePinnedWin = null;
-          if (pinClosingWin === win) pinClosingWin = null;
-        });
-        win.on('hide', () => {
-          if (!pinSyncing && !pinPaused && activePinnedWin === win) activePinnedWin = null;
-        });
-      }
+      trackPinWin(win);
       activePinnedWin = win;
       syncPinnedBounds(win, focusWin, true);
     } finally {
-      releasePinSync();
+      pinSyncing = false;
     }
+    pushPinVisibility();
   };
   const bindDashPinEvents = () => {
     if (!dash || dash.isDestroyed() || dash._pinBound) return;
@@ -6030,6 +6149,7 @@ app.whenReady().then(() => {
         : [...frames].map((f) => f.win).find((w) => w && !w.isDestroyed() && w.isVisible());
       if (target) applyPinToWin(target, false);
     }
+    pushPinVisibility();
     return { ok: true, pinEnabled };
   });
   ipcMain.handle('ui:pinPause', (e, paused) => {
@@ -6043,6 +6163,7 @@ app.whenReady().then(() => {
       } catch {}
       finally { pinSyncing = false; }
     }
+    pushPinVisibility();
     return { ok: true, pinPaused };
   });
   app.on('browser-window-created', (_e, win) => {
@@ -6118,7 +6239,6 @@ app.whenReady().then(() => {
   setInterval(() => {
     toDash(`idle(${powerMonitor.getSystemIdleTime().toFixed(1)})`);
     mascot.updateIdle(powerMonitor.getSystemIdleTime());
-    noteToolsAtWork();
     pushTerminals();
     // A chat window opened or ended between the engine's states: the list says "in a window" or stops saying it.
     pushWinOpen();
@@ -6243,6 +6363,7 @@ app.on('before-quit', (e) => {
 function leave() {
   // A layout change of the last second is written before the windows go.
   if (layoutTimer) writeLayout();
+  settings.flushSync();
   quitting = true;
   if (tracker) tracker.stop();
   if (tray) { tray.destroy(); tray = null; }

@@ -23,10 +23,10 @@ class Link extends EventEmitter {
     sock.setEncoding('utf8');
     sock.on('data', (chunk) => {
       buf += chunk;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i);
-        buf = buf.slice(i + 1);
+      let pos = 0, i;
+      while ((i = buf.indexOf('\n', pos)) >= 0) {
+        const line = buf.slice(pos, i);
+        pos = i + 1;
         let m;
         try {
           m = JSON.parse(line);
@@ -42,6 +42,7 @@ class Link extends EventEmitter {
           done(m);
         }
       }
+      if (pos > 0) buf = buf.slice(pos);
     });
     sock.on('error', () => {});
     sock.on('close', () => {

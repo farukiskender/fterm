@@ -793,8 +793,13 @@
     }
   }
 
+  let dbCovering = false;
   async function setVisible(show) {
     const next = !!show;
+    if (next !== dbCovering) {
+      dbCovering = next;
+      window.__setMapCovered?.(next);
+    }
     if (next) {
       syncPosition();
       view.hidden = false;
@@ -810,12 +815,16 @@
 
   window.DbView = { setVisible, isOpen: () => !view.hidden };
 
+  let dbResizeRaf = 0;
   window.addEventListener('resize', () => {
-    if (!view.hidden) {
+    if (view.hidden || dbResizeRaf) return;
+    dbResizeRaf = requestAnimationFrame(() => {
+      dbResizeRaf = 0;
+      if (view.hidden) return;
       syncPosition();
       const erPane = view.querySelector('[data-pane="er"]');
       if (erPane && !erPane.hidden) renderErLines();
-    }
+    });
   });
 
   document.addEventListener('keydown', (e) => {
@@ -861,8 +870,13 @@
   if (typeof window.uiPin.onUnpinned === 'function') {
     window.uiPin.onUnpinned(() => syncPinBtn(false));
   }
+  let pinResizeRaf = 0;
   window.addEventListener('resize', () => {
-    if (pinned) window.uiPin.setMode(true, calcRect());
+    if (!pinned || pinResizeRaf) return;
+    pinResizeRaf = requestAnimationFrame(() => {
+      pinResizeRaf = 0;
+      if (pinned) window.uiPin.setMode(true, calcRect());
+    });
   });
 })();
 
