@@ -75,7 +75,6 @@ body:has(#app.pl-cols) { cursor: col-resize; }
   /* a view in the dashboard's place (Source Control, friends, the board…): the window's height, beside the activity
      bar, as in the full layout; nothing of the page to scroll past */
   #app.git-mode, #app.cloud-mode { height: 100vh; grid-template-rows: auto minmax(0, 1fr) 22px; }
-  #app.git-mode #activity, #app.cloud-mode #activity { grid-row: 2; position: relative; top: auto; height: auto; align-self: stretch; }
   #app.git-mode #git, #app.cloud-mode .cv { grid-row: 2; }
   body:has(#app.git-mode, #app.cloud-mode) { overflow: hidden; }
   #right, #bottom { flex-direction: column; }

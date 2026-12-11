@@ -1,30 +1,3 @@
-#nav-tracker {
-  margin-left: auto;
-  flex: none;
-  height: 15px;
-  padding: 0 7px;
-  margin-right: 4px;
-  border: 1px solid rgba(var(--accent-rgb, 63, 224, 208), 0.42);
-  border-radius: 2px;
-  background: rgba(var(--accent-rgb, 63, 224, 208), 0.08);
-  color: var(--accent, #3fe0d0);
-  font-family: var(--font);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-#nav-tracker:hover,
-#nav-tracker.active {
-  background: var(--accent, #3fe0d0);
-  border-color: var(--accent, #3fe0d0);
-  color: var(--ink, #0d1212);
-}
-
 #tracker-view {
   position: fixed;
   inset: 52px 8px 8px 8px;
@@ -724,8 +697,8 @@
 }
 
 .trk-del-proj:hover {
-  border-color: rgba(229, 57, 53, 0.45);
-  background: rgba(229, 57, 53, 0.14);
+  border-color: rgba(var(--red-rgb, 229, 57, 53), 0.45);
+  background: rgba(var(--red-rgb, 229, 57, 53), 0.14);
   color: var(--red, #e53935);
 }
 
@@ -809,14 +782,14 @@
 }
 
 .trk-chip.dev {
-  border-color: rgba(84, 184, 52, 0.4);
-  background: rgba(84, 184, 52, 0.14);
+  border-color: rgba(var(--green-rgb, 84, 184, 52), 0.4);
+  background: rgba(var(--green-rgb, 84, 184, 52), 0.14);
   color: var(--green, #54b834);
 }
 
 .trk-chip.brk {
-  border-color: rgba(244, 180, 27, 0.45);
-  background: rgba(244, 180, 27, 0.14);
+  border-color: rgba(var(--amber-rgb, 244, 180, 27), 0.45);
+  background: rgba(var(--amber-rgb, 244, 180, 27), 0.14);
   color: var(--amber, #f4b41b);
 }
 

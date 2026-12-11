@@ -48,7 +48,14 @@
       "pages/**",
       "package.json",
       "!**/*.pdb",
-      "!node_modules/node-pty/prebuilds/darwin-*/**"
+      "!**/*.map",
+      "!node_modules/node-pty/prebuilds/darwin-*/**",
+      "!node_modules/node-pty/prebuilds/win32-arm64/**",
+      "!node_modules/node-pty/deps/**",
+      "!node_modules/sql.js/dist/sqljs-all.zip",
+      "!node_modules/sql.js/dist/*-debug.*",
+      "!node_modules/sql.js/dist/*-asm*",
+      "!node_modules/sql.js/dist/worker.*"
     ],
     "extraResources": [
       {
@@ -59,19 +66,11 @@
           "!mascot/live2d/**",
           "!mascot/vrm/**"
         ]
-      },
-      {
-        "from": "../mac/Resources/caveman",
-        "to": "caveman"
-      },
-      {
-        "from": "vendor/rtk",
-        "to": "bin"
       }
     ],
     "asarUnpack": [
       "node_modules/node-pty/**",
-      "node_modules/sql.js/dist/*.wasm"
+      "node_modules/sql.js/dist/sql-wasm.wasm"
     ],
     "win": {
       "target": [

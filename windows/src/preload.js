@@ -89,20 +89,29 @@ if (full) {
     onProjectsChanged: (fn) => typeof fn === 'function' && ipcRenderer.on('tracker:projectsChanged', (_e, data) => fn(data)),
   });
 
-  contextBridge.exposeInMainWorld('db', {
-    listConnections: () => ipcRenderer.invoke('db:listConnections'),
-    saveConnection: (conn) => ipcRenderer.invoke('db:saveConnection', conn),
-    deleteConnection: (id) => ipcRenderer.invoke('db:deleteConnection', id),
-    testConnection: (conn) => ipcRenderer.invoke('db:testConnection', conn),
-    listTables: (conn) => ipcRenderer.invoke('db:listTables', conn),
-    getColumns: (conn, tableName, schema) => ipcRenderer.invoke('db:getColumns', conn, tableName, schema),
-    getSchemaGraph: (conn) => ipcRenderer.invoke('db:getSchemaGraph', conn),
-    runQuery: (conn, sql) => ipcRenderer.invoke('db:runQuery', conn, sql),
-    exportBackup: (conn, filePath) => ipcRenderer.invoke('db:exportBackup', conn, filePath),
-    restoreBackup: (conn, filePath) => ipcRenderer.invoke('db:restoreBackup', conn, filePath),
-    pickFile: (filters) => ipcRenderer.invoke('db:pickFile', filters),
-    saveFile: (defaultName, filters) => ipcRenderer.invoke('db:saveFile', defaultName, filters),
-  });
+  if (boot.dashboard) {
+    contextBridge.exposeInMainWorld('db', {
+      listConnections: () => ipcRenderer.invoke('db:listConnections'),
+      saveConnection: (conn) => ipcRenderer.invoke('db:saveConnection', conn),
+      deleteConnection: (id) => ipcRenderer.invoke('db:deleteConnection', id),
+      testConnection: (conn) => ipcRenderer.invoke('db:testConnection', conn),
+      listTables: (conn) => ipcRenderer.invoke('db:listTables', conn),
+      getColumns: (conn, tableName, schema) => ipcRenderer.invoke('db:getColumns', conn, tableName, schema),
+      getSchemaGraph: (conn) => ipcRenderer.invoke('db:getSchemaGraph', conn),
+      runQuery: (conn, sql) => ipcRenderer.invoke('db:runQuery', conn, sql),
+      dropTable: (conn, tableName, schema) => ipcRenderer.invoke('db:dropTable', conn, tableName, schema),
+      exportBackup: (conn, filePath) => ipcRenderer.invoke('db:exportBackup', conn, filePath),
+      restoreBackup: (conn, filePath) => ipcRenderer.invoke('db:restoreBackup', conn, filePath),
+      pickFile: (filters) => ipcRenderer.invoke('db:pickFile', filters),
+      saveFile: (defaultName, filters) => ipcRenderer.invoke('db:saveFile', defaultName, filters),
+    });
+
+    contextBridge.exposeInMainWorld('uiPin', {
+      setMode: (enabled, rect) => ipcRenderer.invoke('ui:setPinMode', enabled, rect),
+      setPaused: (paused) => ipcRenderer.invoke('ui:pinPause', paused),
+      onUnpinned: (fn) => typeof fn === 'function' && ipcRenderer.on('ui:unpinned', () => fn()),
+    });
+  }
 }
 
 // The Ring: the middle mouse button, anywhere in the app's windows, with Ctrl as it came, or alone (a touchpad's

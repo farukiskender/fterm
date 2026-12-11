@@ -1,7 +1,7 @@
 /* ---------- 3D orbit map ---------- */
 #space { position: absolute; inset: 0; overflow: hidden; }
 /* Some browser extensions inject `canvas { visibility: hidden !important }`; these must stay visible. */
-#space > canvas, #minimap { visibility: visible !important; }
+#space > canvas { visibility: visible !important; }
 #space > canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 #space > .labels { position: absolute; inset: 0; pointer-events: none; }
 #space.dragging, #space.dragging * { cursor: grabbing !important; }
@@ -55,9 +55,9 @@
 .bl { padding: 0 0 6px 9px; font: 10px/1 var(--font); white-space: nowrap; text-shadow: 0 0 4px #000, 0 0 2px #000; pointer-events: none; }
 .corel { color: var(--dim); font: 10px/1.3 var(--font); white-space: nowrap; text-shadow: 0 0 6px #000; pointer-events: none; }
 
-/* minimap & view buttons */
-#minimap { position: absolute; right: 8px; bottom: 8px; z-index: 3; width: 128px; height: 88px; border: 1px solid var(--line); background: rgba(var(--bg-rgb), 0.74); cursor: crosshair; }
-#viewctl { position: absolute; right: 142px; bottom: 8px; z-index: 3; display: flex; flex-direction: column; gap: 3px; }
+/* minimap hidden; view buttons sit in bottom-right corner */
+#minimap { display: none !important; }
+#viewctl { position: absolute; right: 8px; bottom: 8px; z-index: 3; display: flex; flex-direction: column; gap: 3px; }
 #viewctl button { width: 22px; height: 22px; padding: 0; border: 1px solid var(--line); color: var(--accent-soft); background: rgba(var(--bg-rgb), 0.82); font: 700 12px/1 var(--font); cursor: pointer; }
 #viewctl button:hover { border-color: var(--accent); color: var(--hi); }
 #viewctl button svg { display: block; width: 14px; height: 14px; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }

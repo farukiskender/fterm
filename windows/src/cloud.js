@@ -8,12 +8,12 @@ function createCloud() {
     stop: () => {},
     kick: () => {},
     json: () => ({ signedIn: false, offline: true }),
-    handle: () => false,
+    handle: () => ({ error: 'offline' }),
     api: offline,
     social: offline,
     appCall: offline,
-    notesTicket: async () => null,
-    fileData: async () => null,
+    notesTicket: offline,
+    fileData: offline,
   };
 }
 

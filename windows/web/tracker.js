@@ -238,21 +238,22 @@
     const hourly = renderHourly(d.hourly, isToday);
     const appCount = Object.keys(d.apps || {}).length;
     const wsCount = Object.keys(d.workspaces || {}).length;
+    const savedScrolls = [...view.querySelectorAll('.trk-scroll-list')].map((el) => el.scrollTop);
     const userBadge = lastGit.githubUser ? `<span class="trk-badge">@${esc(lastGit.githubUser)}</span>` : '';
 
     view.innerHTML = `
       <div class="trk-head">
         <div class="trk-head-left">
-          <span class="trk-tag">İŞ.TAKİP</span>
+          <span class="trk-tag">TIME.TRACKER</span>
           <span class="trk-date-badge">
             <span>${esc(d.date || '—')}</span>
             ${isToday
-              ? '<span class="trk-date-pill">BUGÜN</span>'
-              : '<button type="button" class="trk-date-pill past" id="trk-go-today" title="Bugüne dön">BUGÜNE DÖN</button>'}
+              ? '<span class="trk-date-pill">TODAY</span>'
+              : '<button type="button" class="trk-date-pill past" id="trk-go-today" title="Back to today">TODAY</button>'}
           </span>
         </div>
         <div class="trk-head-right">
-          <div class="trk-hw-pill" title="Sistem Donanım Kullanımı">
+          <div class="trk-hw-pill" title="System Hardware Usage">
             <span class="trk-hw-item">
               <span class="trk-hw-lbl">CPU</span>
               <span class="trk-hw-bar"><i class="${hwLevel(hw.cpuPct)}" style="width:${Math.min(100, hw.cpuPct)}%"></i></span>
@@ -268,56 +269,55 @@
           </div>
           <div class="trk-actions">
             <button type="button" class="trk-btn primary" id="trk-export">Export JSON</button>
-            <button type="button" class="trk-btn" id="trk-close">Kapat</button>
           </div>
         </div>
       </div>
 
       <div class="trk-kpis">
         <div class="trk-kpi">
-          <div class="trk-kpi-lbl"><span>Aktif Süre</span><span>${isToday ? 'bugün' : esc(d.date)}</span></div>
+          <div class="trk-kpi-lbl"><span>Active Time</span><span>${isToday ? 'today' : esc(d.date)}</span></div>
           <div class="trk-kpi-val cyan">${fmtDur(active)}</div>
           <div class="trk-kpi-meter"><i class="in" style="width:${inPct}%"></i><i class="out" style="width:${outPct}%"></i></div>
-          <div class="trk-kpi-sub">İç: ${fmtDur(inApp)} (Terminal Açık: ${fmtDur(terminalOpen)} · AI Aktif: ${fmtDur(aiActive)}) · Dış: ${fmtDur(outApp)} · AFK: ${fmtDur(afk)}</div>
+          <div class="trk-kpi-sub">In: ${fmtDur(inApp)} (Terminal: ${fmtDur(terminalOpen)} · AI Active: ${fmtDur(aiActive)}) · Out: ${fmtDur(outApp)} · AFK: ${fmtDur(afk)}</div>
         </div>
         <div class="trk-kpi">
-          <div class="trk-kpi-lbl"><span>Üretkenlik</span><span>odak</span></div>
+          <div class="trk-kpi-lbl"><span>Productivity</span><span>focus</span></div>
           <div class="trk-kpi-val ${prodValCls}">${prod.productivityPct}%</div>
           <div class="trk-kpi-meter"><i class="prod" style="width:${prodBarPct}%"></i><i class="brk" style="width:${Math.max(0, 100 - prodBarPct)}%"></i></div>
-          <div class="trk-kpi-sub">Üretim: ${fmtDur(prod.productiveSec)} · Mola: ${fmtDur(prod.breakSec)}</div>
+          <div class="trk-kpi-sub">Work: ${fmtDur(prod.productiveSec)} · Break: ${fmtDur(prod.breakSec)}</div>
         </div>
         <div class="trk-kpi">
-          <div class="trk-kpi-lbl"><span>7 Gün Toplam</span><span>haftalık</span></div>
+          <div class="trk-kpi-lbl"><span>7-Day Total</span><span>weekly</span></div>
           <div class="trk-kpi-val">${fmtDur(totals.activeSec)}</div>
           <div class="trk-kpi-meter"><i class="in" style="width:${totals.activeSec > 0 ? Math.round((totals.inAppSec / totals.activeSec) * 100) : 0}%"></i></div>
-          <div class="trk-kpi-sub">İç: ${fmtDur(totals.inAppSec)} · Dış: ${fmtDur(totals.outAppSec)}</div>
+          <div class="trk-kpi-sub">In: ${fmtDur(totals.inAppSec)} · Out: ${fmtDur(totals.outAppSec)}</div>
         </div>
         <div class="trk-kpi">
-          <div class="trk-kpi-lbl"><span>Proje Token</span><span>${projs.length} proje</span></div>
+          <div class="trk-kpi-lbl"><span>Project Tokens</span><span>${projs.length} projects</span></div>
           <div class="trk-kpi-val">${fmtNum(totalTokens)}</div>
           <div class="trk-kpi-meter"><i class="in" style="width:${totalTokens > 0 ? 100 : 0}%"></i></div>
-          <div class="trk-kpi-sub">Atanmış süre: ${fmtDur(totalProjSec)}</div>
+          <div class="trk-kpi-sub">Assigned: ${fmtDur(totalProjSec)}</div>
         </div>
         <div class="trk-kpi">
-          <div class="trk-kpi-lbl"><span>Git Commit (7g)</span><span>${(lastGit.repos || []).length} repo</span></div>
+          <div class="trk-kpi-lbl"><span>Git Commits (7d)</span><span>${(lastGit.repos || []).length} repos</span></div>
           <div class="trk-kpi-val cyan">${lastGit.totalCommits || 0}</div>
           <div class="trk-kpi-meter"><i class="prod" style="width:${(lastGit.totalCommits || 0) > 0 ? 100 : 0}%"></i></div>
-          <div class="trk-kpi-sub">${lastGit.githubUser ? `@${esc(lastGit.githubUser)}` : 'Yerel git özeti'}</div>
+          <div class="trk-kpi-sub">${lastGit.githubUser ? `@${esc(lastGit.githubUser)}` : 'Local git summary'}</div>
         </div>
       </div>
 
       <div class="trk-mid">
         <div class="trk-card">
           <div class="trk-card-head">
-            <span class="trk-card-tag">24 Saat Aktivite (00–23)</span>
+            <span class="trk-card-tag">24h Activity (00–23)</span>
             <span class="trk-card-meta">${esc(hourly.meta)}</span>
           </div>
           <div class="trk-card-body">${hourly.html}</div>
         </div>
         <div class="trk-card">
           <div class="trk-card-head">
-            <span class="trk-card-tag">Son 7 Gün</span>
-            <span class="trk-card-meta">gün seçmek için tıkla</span>
+            <span class="trk-card-tag">Last 7 Days</span>
+            <span class="trk-card-meta">click a day to inspect</span>
           </div>
           <div class="trk-card-body">${renderWeekStrip(daysList, d.date, todayDate)}</div>
         </div>
@@ -326,16 +326,16 @@
       <div class="trk-bottom">
         <div class="trk-card">
           <div class="trk-card-head">
-            <span class="trk-card-tag">Proje Dağılımı</span>
-            <span class="trk-card-meta">${projs.length} proje</span>
+            <span class="trk-card-tag">Projects</span>
+            <span class="trk-card-meta">${projs.length} projects</span>
           </div>
           <div class="trk-card-body">
             <div class="trk-proj-add">
-              <input type="text" id="trk-new-proj" placeholder="Yeni proje ekle..." spellcheck="false" autocomplete="off" />
-              <button type="button" class="trk-btn primary" id="trk-add-proj">Ekle</button>
+              <input type="text" id="trk-new-proj" placeholder="Add new project..." spellcheck="false" autocomplete="off" />
+              <button type="button" class="trk-btn primary" id="trk-add-proj">Add</button>
             </div>
             <div class="trk-table-head">
-              <span>Proje</span><span>Model</span><span>Süre</span><span>Token</span><span></span>
+              <span>Project</span><span>Model</span><span>Time</span><span>Tokens</span><span></span>
             </div>
             <div class="trk-scroll-list">${renderProjectsTable()}</div>
           </div>
@@ -343,8 +343,8 @@
 
         <div class="trk-card">
           <div class="trk-card-head">
-            <span class="trk-card-tag">Uygulamalar</span>
-            <span class="trk-card-meta">${appCount} süreç</span>
+            <span class="trk-card-tag">Applications</span>
+            <span class="trk-card-meta">${appCount} processes</span>
           </div>
           <div class="trk-card-body">
             <div class="trk-scroll-list">${renderAppsList(d.apps)}</div>
@@ -354,8 +354,8 @@
         <div class="trk-col-stack">
           <div class="trk-card">
             <div class="trk-card-head">
-              <span class="trk-card-tag">Git &amp; GitHub (7g)</span>
-              <span class="trk-card-meta">${userBadge || `${lastGit.totalCommits || 0} commit`}</span>
+              <span class="trk-card-tag">Git &amp; GitHub (7d)</span>
+              <span class="trk-card-meta">${userBadge || `${lastGit.totalCommits || 0} commits`}</span>
             </div>
             <div class="trk-card-body">
               <div class="trk-scroll-list">${renderGitRepos()}</div>
@@ -364,18 +364,24 @@
 
           <div class="trk-card">
             <div class="trk-card-head">
-              <span class="trk-card-tag">Workspace Dağılımı</span>
-              <span class="trk-card-meta">${wsCount} alan</span>
+              <span class="trk-card-tag">Workspaces</span>
+              <span class="trk-card-meta">${wsCount} spaces</span>
             </div>
             <div class="trk-card-body">
-              <div class="trk-scroll-list">${renderRankedList(d.workspaces, 'Workspace kaydı yok', 6, fmtDur)}</div>
+              <div class="trk-scroll-list">${renderRankedList(d.workspaces, 'No workspace records', 6, fmtDur)}</div>
             </div>
           </div>
         </div>
       </div>
     `;
 
-    view.querySelector('#trk-close')?.addEventListener('click', () => setVisible(false));
+    view.querySelectorAll('.trk-scroll-list').forEach((el, idx) => {
+      if (savedScrolls[idx]) el.scrollTop = savedScrolls[idx];
+    });
+    view.querySelector('#trk-close')?.addEventListener('click', () => {
+      if (window.GitView?.view) window.GitView.view('dash');
+      else setVisible(false);
+    });
     view.querySelector('#trk-export')?.addEventListener('click', exportJson);
     view.querySelector('#trk-go-today')?.addEventListener('click', () => {
       selectedDate = null;
@@ -502,14 +508,16 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || view.hidden) return;
-    if (document.querySelector('.askbox, .pn-ctx')) return;
+    if (document.querySelector('.askbox, .pn-ctx, #cloudui.on, #picker.on, #shortcuts.on, #cheatsheet, #arcmodal, .pl-menu, .limits-popover:not([hidden]), .lim-pop, .acct-menu, #danger-panel')) return;
     const inp = view.querySelector('#trk-new-proj');
     if (inp && document.activeElement === inp) {
       inp.blur();
       return;
     }
-    setVisible(false);
+    e.preventDefault();
+    if (window.GitView?.view) window.GitView.view('dash');
+    else setVisible(false);
   });
 
-  navBtn.addEventListener('click', () => setVisible(view.hidden));
+  window.TrackerView = { setVisible, isOpen: () => !view.hidden };
 })();

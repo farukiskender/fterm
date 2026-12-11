@@ -1316,13 +1316,13 @@ function resetCountdown(at) {
   const ms = at - Date.now();
   if (ms <= 0) return '';
   const totalMin = Math.floor(ms / 60_000);
-  if (totalMin < 1) return '<1dk';
+  if (totalMin < 1) return '<1m';
   const days = Math.floor(totalMin / 1440);
   const hours = Math.floor((totalMin % 1440) / 60);
   const mins = totalMin % 60;
-  if (days > 0) return hours > 0 ? `${days}g ${hours}s` : `${days}g`;
-  if (hours > 0) return mins > 0 ? `${hours}s ${mins}dk` : `${hours}s`;
-  return `${mins}dk`;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return `${mins}m`;
 }
 // When a window fills again, as a clock time, as the tools themselves show it (and it doesn't tick): "19:42" within the
 // day, a weekday after that ("fri"; "fri 18:00" in full).

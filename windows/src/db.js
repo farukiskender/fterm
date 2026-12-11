@@ -1,3 +1,5 @@
+'use strict';
+
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -23,11 +25,26 @@ function readConnections() {
 
 function writeConnections(list) {
   ensureDir();
-  fs.writeFileSync(CONNECTIONS_FILE, JSON.stringify(list, null, 2), 'utf8');
+  const tmp = `${CONNECTIONS_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(list, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, CONNECTIONS_FILE);
 }
 
 function defaultPortFor(type) {
   return { postgres: 5432, mysql: 3306, mssql: 1433, qdrant: 6333, chroma: 8000 }[type] || 5432;
+}
+
+function quoteIdent(type, name) {
+  const s = String(name || '');
+  if (type === 'mysql') return `\`${s.replace(/`/g, '``')}\``;
+  if (type === 'mssql') return `[${s.replace(/\]/g, ']]')}]`;
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+function qualifyTable(type, tableName, schema) {
+  if (type === 'postgres') return `${quoteIdent('postgres', schema || 'public')}.${quoteIdent('postgres', tableName)}`;
+  if (type === 'mssql') return `${quoteIdent('mssql', schema || 'dbo')}.${quoteIdent('mssql', tableName)}`;
+  return quoteIdent(type, tableName);
 }
 
 async function withSshTunnel(conn, fn) {
@@ -36,37 +53,72 @@ async function withSshTunnel(conn, fn) {
   const targetHost = conn.host || '127.0.0.1';
   const targetPort = Number(conn.port) || defaultPortFor(conn.type);
   const sshClient = new Client();
+  const openSockets = new Set();
   let server = null;
+
   try {
-    await new Promise((resolve, reject) => {
-      const cfg = {
-        host: conn.ssh.host,
-        port: Number(conn.ssh.port) || 22,
-        username: conn.ssh.user || 'root',
-        readyTimeout: 10000,
-      };
-      if (conn.ssh.keyPath && fs.existsSync(conn.ssh.keyPath)) {
-        cfg.privateKey = fs.readFileSync(conn.ssh.keyPath);
-        if (conn.ssh.password) cfg.passphrase = conn.ssh.password;
-      } else if (conn.ssh.password) {
-        cfg.password = conn.ssh.password;
+    const cfg = {
+      host: conn.ssh.host,
+      port: Number(conn.ssh.port) || 22,
+      username: conn.ssh.user || 'root',
+      readyTimeout: 10000,
+    };
+    if (conn.ssh.keyPath) {
+      if (!fs.existsSync(conn.ssh.keyPath)) {
+        throw new Error(`SSH Private Key dosyası bulunamadı: ${conn.ssh.keyPath}`);
       }
-      sshClient.on('ready', resolve).on('error', reject).connect(cfg);
+      cfg.privateKey = fs.readFileSync(conn.ssh.keyPath);
+      if (conn.ssh.password) cfg.passphrase = conn.ssh.password;
+    } else if (conn.ssh.password) {
+      cfg.password = conn.ssh.password;
+    }
+
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (err) => {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err);
+        else resolve();
+      };
+      sshClient.on('ready', () => done());
+      sshClient.on('error', (err) => done(err));
+      sshClient.on('close', () => done(new Error('SSH bağlantısı hazır olmadan kapandı.')));
+      sshClient.connect(cfg);
     });
+
     const localPort = await new Promise((resolve, reject) => {
       server = net.createServer((sock) => {
-        sshClient.forwardOut(sock.remoteAddress || '127.0.0.1', sock.remotePort || 0, targetHost, targetPort, (err, stream) => {
-          if (err) { sock.destroy(); return; }
-          sock.pipe(stream).pipe(sock);
-        });
+        openSockets.add(sock);
+        sock.on('error', () => { try { sock.destroy(); } catch {} });
+        sock.on('close', () => openSockets.delete(sock));
+        sshClient.forwardOut(
+          sock.remoteAddress || '127.0.0.1',
+          sock.remotePort || 0,
+          targetHost,
+          targetPort,
+          (err, stream) => {
+            if (err) {
+              try { sock.destroy(); } catch {}
+              return;
+            }
+            stream.on('error', () => { try { sock.destroy(); } catch {} });
+            stream.on('close', () => { try { sock.destroy(); } catch {} });
+            sock.on('close', () => { try { stream.end(); stream.destroy(); } catch {} });
+            sock.pipe(stream).pipe(sock);
+          }
+        );
       });
       server.on('error', reject);
       server.listen(0, '127.0.0.1', () => resolve(server.address().port));
     });
-    return await fn({ ...conn, host: '127.0.0.1', port: localPort });
+
+    return await fn({ ...conn, host: '127.0.0.1', port: localPort, url: undefined });
   } finally {
-    if (server) server.close();
-    sshClient.end();
+    for (const s of openSockets) { try { s.destroy(); } catch {} }
+    openSockets.clear();
+    if (server) { try { server.close(); } catch {} }
+    try { sshClient.end(); } catch {}
   }
 }
 
@@ -81,6 +133,7 @@ async function withPg(conn, fn) {
       database: c2.database || 'postgres',
       connectionTimeoutMillis: 8000,
     });
+    client.on('error', () => {});
     await client.connect();
     try {
       return await fn(client);
@@ -102,6 +155,7 @@ async function withMysql(conn, fn) {
       connectTimeout: 8000,
       multipleStatements: true,
     });
+    connection.on('error', () => {});
     try {
       return await fn(connection);
     } finally {
@@ -113,7 +167,7 @@ async function withMysql(conn, fn) {
 async function withMssql(conn, fn) {
   return withSshTunnel(conn, async (c2) => {
     const sql = require('mssql');
-    const pool = await new sql.ConnectionPool({
+    const pool = new sql.ConnectionPool({
       server: c2.host || '127.0.0.1',
       port: Number(c2.port) || 1433,
       user: c2.user || 'sa',
@@ -121,7 +175,9 @@ async function withMssql(conn, fn) {
       database: c2.database || 'master',
       options: { encrypt: false, trustServerCertificate: true },
       connectionTimeout: 8000,
-    }).connect();
+    });
+    pool.on('error', () => {});
+    await pool.connect();
     try {
       return await fn(pool);
     } finally {
@@ -131,10 +187,25 @@ async function withMssql(conn, fn) {
 }
 
 let sqlJsPromise = null;
+function resolveSqlWasmPath() {
+  try {
+    const p = require.resolve('sql.js/dist/sql-wasm.wasm');
+    const unpacked = p.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+    if (fs.existsSync(unpacked)) return unpacked;
+    return p;
+  } catch {
+    return null;
+  }
+}
+
 function getSqlJs() {
   if (!sqlJsPromise) {
     const initSqlJs = require('sql.js');
-    sqlJsPromise = initSqlJs().catch((err) => {
+    const wasmPath = resolveSqlWasmPath();
+    const opts = wasmPath && fs.existsSync(wasmPath)
+      ? { wasmBinary: fs.readFileSync(wasmPath) }
+      : { locateFile: (file) => (wasmPath ? path.join(path.dirname(wasmPath), file) : file) };
+    sqlJsPromise = initSqlJs(opts).catch((err) => {
       sqlJsPromise = null;
       throw err;
     });
@@ -152,7 +223,9 @@ async function withSqlite(conn, fn, persist = false) {
     const res = await fn(db);
     if (persist) {
       const exported = db.export();
-      fs.writeFileSync(filePath, Buffer.from(exported));
+      const tmp = `${filePath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, Buffer.from(exported));
+      fs.renameSync(tmp, filePath);
     }
     return res;
   } finally {
@@ -161,22 +234,33 @@ async function withSqlite(conn, fn, persist = false) {
 }
 
 function vectorBaseUrl(conn) {
-  if (conn.url) return conn.url.replace(/\/+$/, '');
+  if (conn.url) return String(conn.url).replace(/\/+$/, '');
   const port = conn.port || (conn.type === 'qdrant' ? 6333 : 8000);
   return `http://${conn.host || '127.0.0.1'}:${port}`;
 }
 
 async function vectorFetch(conn, endpoint, opts = {}) {
-  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
-  if (conn.type === 'qdrant' && conn.password) headers['api-key'] = conn.password;
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 8000);
+  return withSshTunnel(conn, async (c2) => {
+    const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+    if (c2.type === 'qdrant' && c2.password) headers['api-key'] = c2.password;
+    else if (c2.type === 'chroma' && c2.password) headers['Authorization'] = `Bearer ${c2.password}`;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 8000);
+    try {
+      const res = await fetch(`${vectorBaseUrl(c2)}${endpoint}`, { ...opts, headers, signal: ac.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+      return res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+}
+
+async function chromaCollections(conn) {
   try {
-    const res = await fetch(`${vectorBaseUrl(conn)}${endpoint}`, { ...opts, headers, signal: ac.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-    return res.json();
-  } finally {
-    clearTimeout(timer);
+    return { ver: 'v2', list: await vectorFetch(conn, '/api/v2/tenants/default_tenant/databases/default_database/collections') };
+  } catch {
+    return { ver: 'v1', list: await vectorFetch(conn, '/api/v1/collections') };
   }
 }
 
@@ -185,9 +269,15 @@ async function testConnection(conn) {
     if (conn.type === 'postgres') await withPg(conn, (c) => c.query('SELECT 1'));
     else if (conn.type === 'mysql') await withMysql(conn, (c) => c.query('SELECT 1'));
     else if (conn.type === 'mssql') await withMssql(conn, (p) => p.request().query('SELECT 1'));
-    else if (conn.type === 'sqlite') await withSqlite(conn, (db) => db.exec('SELECT 1'));
-    else if (conn.type === 'qdrant') await vectorFetch(conn, '/collections');
-    else if (conn.type === 'chroma') await vectorFetch(conn, '/api/v1/collections');
+    else if (conn.type === 'sqlite') {
+      if (!conn.filePath) return { ok: false, error: 'SQLite dosya yolu belirtilmedi.' };
+      const parentDir = path.dirname(conn.filePath);
+      if (!fs.existsSync(conn.filePath) && !fs.existsSync(parentDir)) {
+        return { ok: false, error: `Klasör bulunamadı: ${parentDir}` };
+      }
+      await withSqlite(conn, (db) => db.exec('SELECT 1'));
+    } else if (conn.type === 'qdrant') await vectorFetch(conn, '/collections');
+    else if (conn.type === 'chroma') await chromaCollections(conn);
     else return { ok: false, error: 'Desteklenmeyen veritabanı tipi: ' + conn.type };
     return { ok: true };
   } catch (err) {
@@ -210,6 +300,13 @@ async function listTables(conn) {
     }
     if (conn.type === 'mysql') {
       return await withMysql(conn, async (c) => {
+        if (!conn.database) {
+          const [dbs] = await c.query('SHOW DATABASES');
+          return {
+            ok: false,
+            error: `Veritabanı seçilmedi. Mevcut DB'ler: ${dbs.map((r) => Object.values(r)[0]).slice(0, 10).join(', ')}`,
+          };
+        }
         const [rows] = await c.query('SHOW FULL TABLES');
         const tables = rows.map((row) => {
           const vals = Object.values(row);
@@ -244,8 +341,8 @@ async function listTables(conn) {
       return { ok: true, tables: cols };
     }
     if (conn.type === 'chroma') {
-      const data = await vectorFetch(conn, '/api/v1/collections');
-      const cols = (Array.isArray(data) ? data : []).map((c) => ({ schema: 'chroma', name: c.name, type: 'VECTOR' }));
+      const { list } = await chromaCollections(conn);
+      const cols = (Array.isArray(list) ? list : []).map((c) => ({ schema: 'chroma', name: c.name, type: 'VECTOR' }));
       return { ok: true, tables: cols };
     }
     return { ok: false, error: 'Desteklenmeyen tip' };
@@ -259,10 +356,18 @@ async function getColumns(conn, tableName, schema) {
     if (conn.type === 'postgres') {
       return await withPg(conn, async (c) => {
         const r = await c.query(
-          `SELECT column_name AS name, data_type AS type, is_nullable AS nullable
-           FROM information_schema.columns
-           WHERE table_schema = $1 AND table_name = $2
-           ORDER BY ordinal_position`,
+          `SELECT c.column_name AS name, c.data_type AS type, c.is_nullable AS nullable,
+                  CASE WHEN pk.column_name IS NOT NULL THEN 'PRI' ELSE '' END AS key
+           FROM information_schema.columns c
+           LEFT JOIN (
+             SELECT kcu.column_name
+             FROM information_schema.table_constraints tc
+             JOIN information_schema.key_column_usage kcu
+               ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+             WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = $1 AND tc.table_name = $2
+           ) pk ON pk.column_name = c.column_name
+           WHERE c.table_schema = $1 AND c.table_name = $2
+           ORDER BY c.ordinal_position`,
           [schema || 'public', tableName]
         );
         return { ok: true, columns: r.rows };
@@ -270,7 +375,8 @@ async function getColumns(conn, tableName, schema) {
     }
     if (conn.type === 'mysql') {
       return await withMysql(conn, async (c) => {
-        const [rows] = await c.query(`SHOW COLUMNS FROM \`${String(tableName).replace(/`/g, '``')}\``);
+        const tbl = schema ? `${quoteIdent('mysql', schema)}.${quoteIdent('mysql', tableName)}` : quoteIdent('mysql', tableName);
+        const [rows] = await c.query(`SHOW COLUMNS FROM ${tbl}`);
         return {
           ok: true,
           columns: rows.map((r) => ({ name: r.Field, type: r.Type, nullable: r.Null, key: r.Key })),
@@ -279,20 +385,30 @@ async function getColumns(conn, tableName, schema) {
     }
     if (conn.type === 'mssql') {
       return await withMssql(conn, async (p) => {
-        const r = await p.request().query(
-          `SELECT COLUMN_NAME AS name, DATA_TYPE AS type, IS_NULLABLE AS nullable
-           FROM INFORMATION_SCHEMA.COLUMNS
-           WHERE TABLE_SCHEMA = '${String(schema || 'dbo').replace(/'/g, "''")}'
-             AND TABLE_NAME = '${String(tableName).replace(/'/g, "''")}'
-           ORDER BY ORDINAL_POSITION`
-        );
+        const sql = require('mssql');
+        const r = await p.request()
+          .input('schema', sql.NVarChar, schema || 'dbo')
+          .input('table', sql.NVarChar, tableName)
+          .query(`
+            SELECT c.COLUMN_NAME AS name, c.DATA_TYPE AS type, c.IS_NULLABLE AS nullable,
+                   CASE WHEN pk.COLUMN_NAME IS NOT NULL THEN 'PRI' ELSE '' END AS [key]
+            FROM INFORMATION_SCHEMA.COLUMNS c
+            LEFT JOIN (
+              SELECT ku.COLUMN_NAME
+              FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+              JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE ku
+                ON tc.CONSTRAINT_NAME = ku.CONSTRAINT_NAME AND tc.TABLE_SCHEMA = ku.TABLE_SCHEMA
+              WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY' AND tc.TABLE_SCHEMA = @schema AND tc.TABLE_NAME = @table
+            ) pk ON pk.COLUMN_NAME = c.COLUMN_NAME
+            WHERE c.TABLE_SCHEMA = @schema AND c.TABLE_NAME = @table
+            ORDER BY c.ORDINAL_POSITION
+          `);
         return { ok: true, columns: r.recordset || [] };
       });
     }
     if (conn.type === 'sqlite') {
       return await withSqlite(conn, (db) => {
-        const safe = String(tableName).replace(/"/g, '""');
-        const res = db.exec(`PRAGMA table_info("${safe}")`);
+        const res = db.exec(`PRAGMA table_info(${quoteIdent('sqlite', tableName)})`);
         const columns = res.length
           ? res[0].values.map((v) => ({
               name: v[1],
@@ -304,7 +420,14 @@ async function getColumns(conn, tableName, schema) {
         return { ok: true, columns };
       });
     }
-    return { ok: true, columns: [{ name: 'id', type: 'vector_id' }, { name: 'payload', type: 'json' }, { name: 'vector', type: 'float[]' }] };
+    return {
+      ok: true,
+      columns: [
+        { name: 'id', type: 'vector_id', key: 'PRI' },
+        { name: 'payload', type: 'json' },
+        { name: 'vector', type: 'float[]' },
+      ],
+    };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
   }
@@ -312,66 +435,170 @@ async function getColumns(conn, tableName, schema) {
 
 async function getSchemaGraph(conn) {
   try {
-    const tblRes = await listTables(conn);
-    if (!tblRes.ok) return tblRes;
-    const tables = [];
-    for (const t of tblRes.tables.slice(0, 40)) {
-      const colRes = await getColumns(conn, t.name, t.schema);
-      tables.push({ ...t, columns: colRes.ok ? colRes.columns : [] });
-    }
-    let foreignKeys = [];
     if (conn.type === 'postgres') {
-      await withPg(conn, async (c) => {
-        const r = await c.query(`
-          SELECT tc.table_name AS from_table, kcu.column_name AS from_col,
-                 ccu.table_name AS to_table, ccu.column_name AS to_col
+      return await withPg(conn, async (c) => {
+        const tRes = await c.query(
+          `SELECT table_schema AS schema, table_name AS name, table_type AS type
+           FROM information_schema.tables
+           WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+           ORDER BY table_schema, table_name LIMIT 40`
+        );
+        const cRes = await c.query(
+          `SELECT c.table_schema AS schema, c.table_name AS table_name, c.column_name AS name,
+                  c.data_type AS type, c.is_nullable AS nullable,
+                  CASE WHEN pk.column_name IS NOT NULL THEN 'PRI' ELSE '' END AS key
+           FROM information_schema.columns c
+           LEFT JOIN (
+             SELECT kcu.table_schema, kcu.table_name, kcu.column_name
+             FROM information_schema.table_constraints tc
+             JOIN information_schema.key_column_usage kcu
+               ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+             WHERE tc.constraint_type = 'PRIMARY KEY'
+           ) pk ON pk.table_schema = c.table_schema AND pk.table_name = c.table_name AND pk.column_name = c.column_name
+           WHERE c.table_schema NOT IN ('pg_catalog', 'information_schema')
+           ORDER BY c.table_schema, c.table_name, c.ordinal_position`
+        );
+        const fkRes = await c.query(`
+          SELECT tc.table_schema AS from_schema, tc.table_name AS from_table, kcu.column_name AS from_col,
+                 ccu.table_schema AS to_schema, ccu.table_name AS to_table, ccu.column_name AS to_col
           FROM information_schema.table_constraints tc
-          JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name
-          JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name
+          JOIN information_schema.key_column_usage kcu
+            ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+          JOIN information_schema.constraint_column_usage ccu
+            ON ccu.constraint_name = tc.constraint_name AND ccu.constraint_schema = tc.constraint_schema
           WHERE tc.constraint_type = 'FOREIGN KEY'
+            AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
         `);
-        foreignKeys = r.rows;
+        const colMap = new Map();
+        for (const col of cRes.rows) {
+          const k = `${col.schema}.${col.table_name}`;
+          if (!colMap.has(k)) colMap.set(k, []);
+          colMap.get(k).push({ name: col.name, type: col.type, nullable: col.nullable, key: col.key });
+        }
+        const tables = tRes.rows.map((t) => ({ ...t, columns: colMap.get(`${t.schema}.${t.name}`) || [] }));
+        return { ok: true, tables, foreignKeys: fkRes.rows };
       });
-    } else if (conn.type === 'mysql') {
-      await withMysql(conn, async (c) => {
-        const [rows] = await c.query(
+    }
+    if (conn.type === 'mysql') {
+      return await withMysql(conn, async (c) => {
+        if (!conn.database) return { ok: false, error: 'ER diyagramı için bağlantı ayarında veritabanı seçin.' };
+        const [tRows] = await c.query('SHOW FULL TABLES');
+        const tables = [];
+        for (const row of tRows.slice(0, 40)) {
+          const vals = Object.values(row);
+          const name = vals[0];
+          const [cols] = await c.query(`SHOW COLUMNS FROM ${quoteIdent('mysql', name)}`);
+          tables.push({
+            schema: conn.database,
+            name,
+            type: vals[1] || 'TABLE',
+            columns: cols.map((r) => ({ name: r.Field, type: r.Type, nullable: r.Null, key: r.Key })),
+          });
+        }
+        const [fkRows] = await c.query(
           `SELECT TABLE_NAME AS from_table, COLUMN_NAME AS from_col,
                   REFERENCED_TABLE_NAME AS to_table, REFERENCED_COLUMN_NAME AS to_col
            FROM information_schema.KEY_COLUMN_USAGE
            WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL`,
-          [conn.database || '']
+          [conn.database]
         );
-        foreignKeys = rows;
+        return { ok: true, tables, foreignKeys: fkRows };
       });
-    } else if (conn.type === 'mssql') {
-      await withMssql(conn, async (p) => {
-        const r = await p.request().query(`
-          SELECT OBJECT_NAME(f.parent_object_id) AS from_table,
+    }
+    if (conn.type === 'mssql') {
+      return await withMssql(conn, async (p) => {
+        const tRes = await p.request().query(
+          `SELECT TOP 40 TABLE_SCHEMA AS [schema], TABLE_NAME AS [name], TABLE_TYPE AS [type]
+           FROM INFORMATION_SCHEMA.TABLES ORDER BY TABLE_SCHEMA, TABLE_NAME`
+        );
+        const cRes = await p.request().query(`
+          SELECT c.TABLE_SCHEMA AS [schema], c.TABLE_NAME AS table_name, c.COLUMN_NAME AS name,
+                 c.DATA_TYPE AS type, c.IS_NULLABLE AS nullable,
+                 CASE WHEN pk.COLUMN_NAME IS NOT NULL THEN 'PRI' ELSE '' END AS [key]
+          FROM INFORMATION_SCHEMA.COLUMNS c
+          LEFT JOIN (
+            SELECT ku.TABLE_SCHEMA, ku.TABLE_NAME, ku.COLUMN_NAME
+            FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+            JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE ku
+              ON tc.CONSTRAINT_NAME = ku.CONSTRAINT_NAME AND tc.TABLE_SCHEMA = ku.TABLE_SCHEMA
+            WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
+          ) pk ON pk.TABLE_SCHEMA = c.TABLE_SCHEMA AND pk.TABLE_NAME = c.TABLE_NAME AND pk.COLUMN_NAME = c.COLUMN_NAME
+          ORDER BY c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION
+        `);
+        const fkRes = await p.request().query(`
+          SELECT OBJECT_SCHEMA_NAME(f.parent_object_id) AS from_schema,
+                 OBJECT_NAME(f.parent_object_id) AS from_table,
                  COL_NAME(fc.parent_object_id, fc.parent_column_id) AS from_col,
+                 OBJECT_SCHEMA_NAME(f.referenced_object_id) AS to_schema,
                  OBJECT_NAME(f.referenced_object_id) AS to_table,
                  COL_NAME(fc.referenced_object_id, fc.referenced_column_id) AS to_col
           FROM sys.foreign_keys f
           JOIN sys.foreign_key_columns fc ON f.object_id = fc.constraint_object_id
         `);
-        foreignKeys = r.recordset || [];
+        const colMap = new Map();
+        for (const col of (cRes.recordset || [])) {
+          const k = `${col.schema}.${col.table_name}`;
+          if (!colMap.has(k)) colMap.set(k, []);
+          colMap.get(k).push({ name: col.name, type: col.type, nullable: col.nullable, key: col.key });
+        }
+        const tables = (tRes.recordset || []).map((t) => ({ ...t, columns: colMap.get(`${t.schema}.${t.name}`) || [] }));
+        return { ok: true, tables, foreignKeys: fkRes.recordset || [] };
       });
-    } else if (conn.type === 'sqlite') {
-      await withSqlite(conn, (db) => {
-        for (const t of tables) {
-          const safe = String(t.name).replace(/"/g, '""');
-          const res = db.exec(`PRAGMA foreign_key_list("${safe}")`);
-          if (res.length) {
-            for (const v of res[0].values) {
-              foreignKeys.push({ from_table: t.name, from_col: v[3], to_table: v[2], to_col: v[4] });
+    }
+    if (conn.type === 'sqlite') {
+      return await withSqlite(conn, (db) => {
+        const res = db.exec(
+          `SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT 40`
+        );
+        const tables = [];
+        const foreignKeys = [];
+        if (res.length) {
+          for (const [name, type] of res[0].values) {
+            const cRes = db.exec(`PRAGMA table_info(${quoteIdent('sqlite', name)})`);
+            const columns = cRes.length
+              ? cRes[0].values.map((v) => ({ name: v[1], type: v[2] || 'TEXT', nullable: v[3] ? 'NO' : 'YES', key: v[5] ? 'PRI' : '' }))
+              : [];
+            tables.push({ schema: 'main', name, type, columns });
+            const fkRes = db.exec(`PRAGMA foreign_key_list(${quoteIdent('sqlite', name)})`);
+            if (fkRes.length) {
+              for (const v of fkRes[0].values) {
+                foreignKeys.push({ from_schema: 'main', from_table: name, from_col: v[3], to_schema: 'main', to_table: v[2], to_col: v[4] });
+              }
             }
           }
         }
+        return { ok: true, tables, foreignKeys };
       });
     }
-    return { ok: true, tables, foreignKeys };
+    const tblRes = await listTables(conn);
+    if (!tblRes.ok) return tblRes;
+    return {
+      ok: true,
+      tables: tblRes.tables.map((t) => ({
+        ...t,
+        columns: [{ name: 'id', type: 'vector_id', key: 'PRI' }, { name: 'payload', type: 'json' }],
+      })),
+      foreignKeys: [],
+    };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
   }
+}
+
+function isSqliteWriteSql(sqlText) {
+  const cleaned = String(sqlText || '')
+    .replace(/'(?:''|[^'])*'/g, "''")
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ');
+  return /\b(insert|update|delete|create|drop|alter|replace|vacuum|reindex|attach)\b/i.test(cleaned);
+}
+
+function parseVectorQuery(sqlText) {
+  const limitMatch = sqlText.match(/\bLIMIT\s+(\d+)/i);
+  const limit = limitMatch ? Math.max(1, Math.min(500, Number(limitMatch[1]))) : 50;
+  const colMatch = sqlText.match(/FROM\s+["'`[]?([^\s"'`\];,]+)["'`\]]?/i);
+  const colName = colMatch ? colMatch[1] : sqlText.trim().replace(/;$/, '');
+  return { colName, limit };
 }
 
 async function runQuery(conn, sqlText) {
@@ -381,12 +608,18 @@ async function runQuery(conn, sqlText) {
       return await withPg(conn, async (c) => {
         const r = await c.query(sqlText);
         const last = Array.isArray(r) ? r[r.length - 1] : r;
+        if (!last) {
+          return { ok: true, columns: [], rows: [], rowCount: 0, message: 'Sorgu tamamlandı.', durationMs: Date.now() - t0 };
+        }
         const columns = (last.fields || []).map((f) => f.name);
+        const rows = last.rows || [];
+        const rowCount = last.rowCount ?? rows.length;
         return {
           ok: true,
           columns,
-          rows: last.rows || [],
-          rowCount: last.rowCount ?? (last.rows ? last.rows.length : 0),
+          rows,
+          rowCount,
+          message: !columns.length ? `Sorgu tamamlandı (${rowCount} satır etkilendi).` : undefined,
           durationMs: Date.now() - t0,
         };
       });
@@ -394,9 +627,40 @@ async function runQuery(conn, sqlText) {
     if (conn.type === 'mysql') {
       return await withMysql(conn, async (c) => {
         const [rows, fields] = await c.query(sqlText);
+        // Multi-statement query returns array of results
+        if (Array.isArray(rows) && rows.length && (Array.isArray(rows[0]) || (rows[0] && typeof rows[0].affectedRows === 'number'))) {
+          let lastRows = null;
+          let lastFields = null;
+          let totalAffected = 0;
+          for (let i = 0; i < rows.length; i++) {
+            const item = rows[i];
+            if (Array.isArray(item)) {
+              lastRows = item;
+              lastFields = Array.isArray(fields) ? fields[i] : null;
+            } else if (item && typeof item.affectedRows === 'number') {
+              totalAffected += item.affectedRows;
+            }
+          }
+          if (lastRows) {
+            const cols = Array.isArray(lastFields)
+              ? lastFields.filter(Boolean).map((f) => f.name)
+              : lastRows.length
+              ? Object.keys(lastRows[0])
+              : [];
+            return { ok: true, columns: cols, rows: lastRows, rowCount: lastRows.length, durationMs: Date.now() - t0 };
+          }
+          return {
+            ok: true,
+            columns: [],
+            rows: [],
+            rowCount: totalAffected,
+            message: `Çoklu sorgu tamamlandı (${totalAffected} satır etkilendi).`,
+            durationMs: Date.now() - t0,
+          };
+        }
         if (Array.isArray(rows)) {
           const columns = Array.isArray(fields)
-            ? fields.map((f) => f.name)
+            ? fields.filter(Boolean).map((f) => f.name)
             : rows.length
             ? Object.keys(rows[0])
             : [];
@@ -414,22 +678,30 @@ async function runQuery(conn, sqlText) {
     }
     if (conn.type === 'mssql') {
       return await withMssql(conn, async (p) => {
-        const r = await p.request().query(sqlText);
-        const rows = r.recordset || [];
-        const columns = rows.length ? Object.keys(rows[0]) : [];
+        const batches = String(sqlText || '').split(/^\s*GO\s*$/gim).map((b) => b.trim()).filter(Boolean);
+        let lastRes = null;
+        let totalAffected = 0;
+        for (const batch of batches) {
+          lastRes = await p.request().query(batch);
+          if (Array.isArray(lastRes.rowsAffected)) {
+            totalAffected += lastRes.rowsAffected.reduce((a, b) => a + (Number(b) || 0), 0);
+          }
+        }
+        const sets = lastRes?.recordsets || [];
+        const lastSet = sets.length ? sets[sets.length - 1] : (lastRes?.recordset || []);
+        const columns = lastSet.columns ? Object.keys(lastSet.columns) : (lastSet.length ? Object.keys(lastSet[0]) : []);
         return {
           ok: true,
           columns,
-          rows,
-          rowCount: rows.length || (r.rowsAffected ? r.rowsAffected[0] : 0),
-          message: !rows.length ? `Etkilenen satır: ${r.rowsAffected ? r.rowsAffected[0] : 0}` : undefined,
+          rows: Array.isArray(lastSet) ? lastSet : [],
+          rowCount: Array.isArray(lastSet) && columns.length ? lastSet.length : totalAffected,
+          message: !columns.length ? `Etkilenen satır: ${totalAffected}` : undefined,
           durationMs: Date.now() - t0,
         };
       });
     }
     if (conn.type === 'sqlite') {
-      const stripped = sqlText.replace(/^\s*(--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/g, '');
-      const isWrite = /(?:^|;)\s*(insert|update|delete|create|drop|alter|replace|vacuum|pragma)\b/i.test(stripped);
+      const isWrite = isSqliteWriteSql(sqlText);
       return await withSqlite(
         conn,
         (db) => {
@@ -449,9 +721,7 @@ async function runQuery(conn, sqlText) {
           const columns = last.columns || [];
           const rows = (last.values || []).map((vals) => {
             const obj = {};
-            columns.forEach((col, idx) => {
-              obj[col] = vals[idx];
-            });
+            columns.forEach((col, idx) => { obj[col] = vals[idx]; });
             return obj;
           });
           return { ok: true, columns, rows, rowCount: rows.length, durationMs: Date.now() - t0 };
@@ -460,25 +730,26 @@ async function runQuery(conn, sqlText) {
       );
     }
     if (conn.type === 'qdrant') {
-      const colMatch = sqlText.match(/FROM\s+([a-zA-Z0-9_-]+)/i);
-      const colName = colMatch ? colMatch[1] : sqlText.trim();
+      const { colName, limit } = parseVectorQuery(sqlText);
       const data = await vectorFetch(conn, `/collections/${encodeURIComponent(colName)}/points/scroll`, {
         method: 'POST',
-        body: JSON.stringify({ limit: 50, with_payload: true, with_vector: false }),
+        body: JSON.stringify({ limit, with_payload: true, with_vector: false }),
       });
       const points = data.result?.points || [];
       const rows = points.map((pt) => ({ id: pt.id, payload: JSON.stringify(pt.payload || {}) }));
       return { ok: true, columns: ['id', 'payload'], rows, rowCount: rows.length, durationMs: Date.now() - t0 };
     }
     if (conn.type === 'chroma') {
-      const colMatch = sqlText.match(/FROM\s+([a-zA-Z0-9_-]+)/i);
-      const colName = colMatch ? colMatch[1] : sqlText.trim();
-      const cols = await vectorFetch(conn, '/api/v1/collections');
-      const found = (Array.isArray(cols) ? cols : []).find((c) => c.name === colName);
+      const { colName, limit } = parseVectorQuery(sqlText);
+      const { ver, list } = await chromaCollections(conn);
+      const found = (Array.isArray(list) ? list : []).find((c) => c.name === colName);
       if (!found) return { ok: false, error: `Chroma koleksiyonu bulunamadı: ${colName}` };
-      const data = await vectorFetch(conn, `/api/v1/collections/${encodeURIComponent(found.id)}/get`, {
+      const getUrl = ver === 'v2'
+        ? `/api/v2/tenants/default_tenant/databases/default_database/collections/${encodeURIComponent(found.id)}/get`
+        : `/api/v1/collections/${encodeURIComponent(found.id)}/get`;
+      const data = await vectorFetch(conn, getUrl, {
         method: 'POST',
-        body: JSON.stringify({ limit: 50, include: ['metadatas', 'documents'] }),
+        body: JSON.stringify({ limit, include: ['metadatas', 'documents'] }),
       });
       const ids = data.ids || [];
       const rows = ids.map((id, i) => ({
@@ -494,39 +765,115 @@ async function runQuery(conn, sqlText) {
   }
 }
 
+function sqlLiteral(type, v) {
+  if (v === null || v === undefined) return 'NULL';
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'NULL';
+  if (typeof v === 'boolean') return type === 'mssql' ? (v ? '1' : '0') : (v ? 'TRUE' : 'FALSE');
+  if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
+    const hex = Buffer.from(v).toString('hex');
+    if (type === 'postgres') return `'\\x${hex}'`;
+    if (type === 'mssql') return `0x${hex}`;
+    return `X'${hex}'`;
+  }
+  let str;
+  if (v instanceof Date) {
+    str = type === 'mysql' ? v.toISOString().slice(0, 19).replace('T', ' ') : v.toISOString();
+  } else if (typeof v === 'object') {
+    str = JSON.stringify(v);
+  } else {
+    str = String(v);
+  }
+  const escaped = type === 'mysql' ? str.replace(/\\/g, '\\\\').replace(/'/g, "''") : str.replace(/'/g, "''");
+  return `'${escaped}'`;
+}
+
 async function exportBackup(conn, filePath) {
   try {
-    const tblRes = await listTables(conn);
-    if (!tblRes.ok) return tblRes;
-    const lines = [`-- Faruk Workspaces DB Backup (${conn.name} / ${conn.type})`, `-- Date: ${new Date().toISOString()}`, ''];
-    for (const t of tblRes.tables) {
-      if (t.type === 'VIEW' || t.type === 'view' || t.type === 'VECTOR') continue;
-      const q =
-        conn.type === 'postgres' && t.schema
-          ? `SELECT * FROM "${t.schema}"."${t.name}"`
-          : conn.type === 'mssql'
-          ? `SELECT * FROM [${t.schema || 'dbo'}].[${t.name}]`
-          : `SELECT * FROM ${t.name}`;
-      const res = await runQuery(conn, q);
-      if (res.ok && res.rows && res.rows.length) {
-        lines.push(`-- Table: ${t.name} (${res.rows.length} rows)`);
-        const cols = res.columns;
-        for (const r of res.rows) {
-          const vals = cols.map((c) => {
-            const v = r[c];
-            if (v === null || v === undefined) return 'NULL';
-            if (typeof v === 'number' || typeof v === 'boolean') return String(v);
-            const str = v instanceof Date ? v.toISOString() : typeof v === 'object' ? JSON.stringify(v) : String(v);
-            const escaped = conn.type === 'mysql' ? str.replace(/\\/g, '\\\\').replace(/'/g, "''") : str.replace(/'/g, "''");
-            return `'${escaped}'`;
-          });
-          lines.push(`INSERT INTO ${t.name} (${cols.join(', ')}) VALUES (${vals.join(', ')});`);
-        }
-        lines.push('');
-      }
+    if (conn.type === 'qdrant' || conn.type === 'chroma') {
+      return { ok: false, error: 'Vector veritabanları için SQL yedeği desteklenmez.' };
     }
+    const lines = [
+      `-- Faruk Workspaces DB Backup (${conn.name} / ${conn.type})`,
+      `-- Date: ${new Date().toISOString()}`,
+      '',
+    ];
+    let exportedCount = 0;
+
+    const writeRows = (tableName, schema, cols, rows) => {
+      const target = qualifyTable(conn.type, tableName, schema);
+      const qCols = cols.map((c) => quoteIdent(conn.type, c)).join(', ');
+      lines.push(`-- Table: ${target} (${rows.length} rows)`);
+      for (const r of rows) {
+        const vals = cols.map((c) => sqlLiteral(conn.type, r[c]));
+        lines.push(`INSERT INTO ${target} (${qCols}) VALUES (${vals.join(', ')});`);
+      }
+      lines.push('');
+      exportedCount++;
+    };
+
+    if (conn.type === 'postgres') {
+      await withPg(conn, async (c) => {
+        const tRes = await c.query(
+          `SELECT table_schema AS schema, table_name AS name FROM information_schema.tables
+           WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema')
+           ORDER BY table_schema, table_name`
+        );
+        for (const t of tRes.rows) {
+          const r = await c.query(`SELECT * FROM ${qualifyTable('postgres', t.name, t.schema)}`);
+          const cols = (r.fields || []).map((f) => f.name);
+          if (cols.length && r.rows.length) writeRows(t.name, t.schema, cols, r.rows);
+        }
+      });
+    } else if (conn.type === 'mysql') {
+      await withMysql(conn, async (c) => {
+        if (!conn.database) throw new Error('Yedekleme için veritabanı adı gerekli.');
+        const [tRows] = await c.query('SHOW FULL TABLES');
+        for (const row of tRows) {
+          const vals = Object.values(row);
+          if (vals[1] === 'VIEW') continue;
+          const name = vals[0];
+          const [ddl] = await c.query(`SHOW CREATE TABLE ${quoteIdent('mysql', name)}`);
+          if (ddl && ddl[0] && ddl[0]['Create Table']) lines.push(`${ddl[0]['Create Table']};`, '');
+          const [rows, fields] = await c.query(`SELECT * FROM ${quoteIdent('mysql', name)}`);
+          const cols = Array.isArray(fields) ? fields.map((f) => f.name) : [];
+          if (cols.length && rows.length) writeRows(name, conn.database, cols, rows);
+        }
+      });
+    } else if (conn.type === 'mssql') {
+      await withMssql(conn, async (p) => {
+        const tRes = await p.request().query(
+          `SELECT TABLE_SCHEMA AS [schema], TABLE_NAME AS [name] FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = 'BASE TABLE'`
+        );
+        for (const t of (tRes.recordset || [])) {
+          const r = await p.request().query(`SELECT * FROM ${qualifyTable('mssql', t.name, t.schema)}`);
+          const rows = r.recordset || [];
+          const cols = rows.length ? Object.keys(rows[0]) : [];
+          if (cols.length && rows.length) writeRows(t.name, t.schema, cols, rows);
+        }
+      });
+    } else if (conn.type === 'sqlite') {
+      await withSqlite(conn, (db) => {
+        const tRes = db.exec(`SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`);
+        if (tRes.length) {
+          for (const [name, ddl] of tRes[0].values) {
+            if (ddl) lines.push(`${ddl};`, '');
+            const r = db.exec(`SELECT * FROM ${quoteIdent('sqlite', name)}`);
+            if (r.length && r[0].values.length) {
+              const cols = r[0].columns;
+              const rows = r[0].values.map((vals) => {
+                const obj = {};
+                cols.forEach((col, i) => { obj[col] = vals[i]; });
+                return obj;
+              });
+              writeRows(name, 'main', cols, rows);
+            }
+          }
+        }
+      });
+    }
+
     fs.writeFileSync(filePath, lines.join('\n'), 'utf8');
-    return { ok: true, filePath, tables: tblRes.tables.length };
+    return { ok: true, filePath, tables: exportedCount };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
   }
@@ -534,11 +881,22 @@ async function exportBackup(conn, filePath) {
 
 async function restoreBackup(conn, filePath) {
   try {
+    if (conn.type === 'qdrant' || conn.type === 'chroma') {
+      return { ok: false, error: 'Vector veritabanlarına SQL yedeği geri yüklenemez.' };
+    }
     const sqlText = fs.readFileSync(filePath, 'utf8');
     return await runQuery(conn, sqlText);
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
   }
+}
+
+async function dropTable(conn, tableName, schema) {
+  if (conn.type === 'qdrant' || conn.type === 'chroma') {
+    return { ok: false, error: 'Vector koleksiyon silme bu ekrandan desteklenmiyor.' };
+  }
+  const target = qualifyTable(conn.type, tableName, schema);
+  return runQuery(conn, `DROP TABLE ${target};`);
 }
 
 function registerDbIpc() {
@@ -563,6 +921,7 @@ function registerDbIpc() {
   ipcMain.handle('db:getColumns', (_e, conn, tableName, schema) => getColumns(conn, tableName, schema));
   ipcMain.handle('db:getSchemaGraph', (_e, conn) => getSchemaGraph(conn));
   ipcMain.handle('db:runQuery', (_e, conn, sqlText) => runQuery(conn, sqlText));
+  ipcMain.handle('db:dropTable', (_e, conn, tableName, schema) => dropTable(conn, tableName, schema));
   ipcMain.handle('db:exportBackup', (_e, conn, filePath) => exportBackup(conn, filePath));
   ipcMain.handle('db:restoreBackup', (_e, conn, filePath) => restoreBackup(conn, filePath));
   ipcMain.handle('db:pickFile', async (_e, filters) => {

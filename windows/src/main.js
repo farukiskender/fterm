@@ -920,9 +920,11 @@ const mcp = createMcp({
 // A terminal window in a linked worktree shows a chip and a split button in its header (pages/terminal.js); the chats
 // list's worktree folders show its state and have the same items; the sheets open in the overlay (web/worktree-ship.js).
 function openExternalSafe(url) {
-  if (!url || !/^(https?|mailto):/i.test(url)) return;
-  shell.openExternal(url).catch(() => {
-    try { execFile('cmd.exe', ['/c', 'start', '', url], { windowsHide: true }); } catch {}
+  let u = null;
+  try { u = new URL(String(url || '')); } catch {}
+  if (!u || !['http:', 'https:', 'mailto:'].includes(u.protocol)) return;
+  shell.openExternal(u.href).catch(() => {
+    try { execFile('rundll32.exe', ['url.dll,FileProtocolHandler', u.href], { windowsHide: true }); } catch {}
   });
 }
 
@@ -1199,7 +1201,7 @@ function openSignIn(url) {
     return false;
   }
   if (u.origin !== 'https://github.com' || u.pathname !== '/login/oauth/authorize') return false;
-  shell.openExternal(u.href).catch(() => {});
+  openExternalSafe(u.href);
   return true;
 }
 
@@ -1378,7 +1380,7 @@ app.on('web-contents-created', (_e, contents) => {
     if (mascot.has(contents)) return;
     if (ownPage(url)) return;
     e.preventDefault();
-    if (/^(https?|mailto):/i.test(url)) shell.openExternal(url).catch(() => {});
+    if (/^(https?|mailto):/i.test(url)) openExternalSafe(url);
     else if (/^vscode:/i.test(url)) askToOpen(url);
   });
 });
@@ -1467,7 +1469,6 @@ function keepDashBounds(win) {
   win.on('close', save);
 }
 
-let isQuitting = false;
 let tray = null;
 
 function createDashboard() {
@@ -1496,7 +1497,7 @@ function createDashboard() {
     bootFor(v.webContents, v === dashView ? { dashboard: true, demo: DEMO } : {});
     // Links in the pages open in the browser, never inside the app.
     v.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:/.test(url)) shell.openExternal(url);
+      if (/^https?:/i.test(url)) openExternalSafe(url);
       return { action: 'deny' };
     });
     // Reload Dashboard ended a stuck page's renderer and loaded it again already (reloadDashboard): not twice.
@@ -1526,7 +1527,7 @@ function createDashboard() {
   layout();
   for (const ev of ['resize', 'maximize', 'unmaximize', 'restore', 'enter-full-screen', 'leave-full-screen']) win.on(ev, layout);
   win.on('close', (e) => {
-    if (!isQuitting) {
+    if (!quitting) {
       e.preventDefault();
       win.hide();
     }
@@ -1580,7 +1581,8 @@ function createDashboard() {
   win.on('focus', () => syncShipMenu());
   // Closing the dashboard leaves the chats and terminals open: let them go before it closes, or Windows closes its
   // child windows with it.
-  win.on('close', () => {
+  win.on('close', (e) => {
+    if (e.defaultPrevented) return;
     for (const c of win.getChildWindows()) if (!c.isDestroyed()) c.setParentWindow(null);
   });
   win.on('closed', () => {
@@ -3972,6 +3974,16 @@ ipcMain.on('term:resize', (e, { cols, rows }) => {
 // The End button (and Window › End This Terminal) asks first, as on the Mac (ChatWindow's endChat): "End this chat?",
 // or "Close this terminal?" for a plain shell, which closes without a word when nothing runs in it, as in iTerm2. One that
 // ended already goes at once. True when it may end.
+const pendingEndAsks = new Map();
+ipcMain.on('term:askEndReply', (_e, msg) => {
+  if (!msg || !msg.reqId) return;
+  const resolve = pendingEndAsks.get(msg.reqId);
+  if (resolve) {
+    pendingEndAsks.delete(msg.reqId);
+    resolve(!!msg.ok);
+  }
+});
+
 async function confirmEnd(id) {
   const c = chats.get(id);
   if (!c || c.asking) return false;
@@ -3987,14 +3999,35 @@ async function confirmEnd(id) {
   };
   if (shellOnly && (await idle())) return chats.get(id) === c;
   const who = info.tool || 'Claude';
+  const title = shellOnly ? 'Close this terminal?' : 'End this chat?';
+  const detail = shellOnly
+    ? 'The shell in this window stops, and what runs in it.'
+    : `${who} in this window stops. The conversation stays saved and you can resume it later.`;
+  const confirmLabel = shellOnly ? 'Close Terminal' : 'End Chat';
   c.asking = true;
   try {
+    const termTarget = c.win && !c.win.isDestroyed() && c.win.isVisible() ? pageOf(c.page) : null;
+    const dashTarget = !termTarget && dash && !dash.isDestroyed() && dash.isVisible() ? pageOf(dashView) : null;
+    const wc = termTarget || dashTarget;
+    if (wc) {
+      const reqId = `end_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const ok = await new Promise((resolve) => {
+        const done = (ans) => {
+          pendingEndAsks.delete(reqId);
+          resolve(!!ans);
+        };
+        pendingEndAsks.set(reqId, done);
+        wc.once('destroyed', () => done(false));
+        wc.send('term:askEnd', { reqId, title, detail, confirmLabel, cancelLabel: 'Cancel' });
+      });
+      return ok && chats.get(id) === c;
+    }
     const parent = c.win && !c.win.isDestroyed() && c.win.isVisible() ? c.win : dash || undefined;
     const r = await dialog.showMessageBox(parent, {
       type: 'warning', noLink: true, defaultId: 0, cancelId: 1,
-      message: shellOnly ? 'Close this terminal?' : 'End this chat?',
-      detail: shellOnly ? 'The shell in this window stops, and what runs in it.' : `${who} in this window stops. The conversation stays saved and you can resume it later.`,
-      buttons: [shellOnly ? 'Close Terminal' : 'End Chat', 'Cancel'],
+      message: title,
+      detail,
+      buttons: [confirmLabel, 'Cancel'],
     });
     return r.response === 0 && chats.get(id) === c;
   } finally {
@@ -5624,7 +5657,7 @@ function buildMenu() {
     {
       label: 'Edit',
       submenu: [
-        { role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+        { role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll', registerAccelerator: false },
         // The terminal in front's, as the Mac's Edit menu has them (iTerm2's find bar, its Clear Buffer); off elsewhere
         // (syncTerminalItems).
         { type: 'separator' },
@@ -5845,18 +5878,19 @@ app.whenReady().then(() => {
   app.setAboutPanelOptions({ applicationName: 'Orbiterm', applicationVersion: cloudVersion() });
   buildMenu();
   createDashboard();
-  const trayIcon = nativeImage.createFromPath(path.join(WEB, 'logo.png')).resize({ width: 16, height: 16 });
-  tray = new Tray(trayIcon);
-  tray.setToolTip('Faruk Workspaces');
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Aç', click: () => { if (dash && !dash.isDestroyed()) { dash.show(); dash.focus(); } } },
-    { label: 'Çıkış', click: () => { isQuitting = true; app.quit(); } },
-  ]));
-  tray.on('click', () => {
-    if (!dash || dash.isDestroyed()) return;
-    if (dash.isVisible()) dash.hide();
-    else { dash.show(); dash.focus(); }
-  });
+  if (!PROBE) {
+    const trayIcon = nativeImage.createFromPath(path.join(WEB, 'logo.png')).resize({ width: 16, height: 16 });
+    tray = new Tray(trayIcon);
+    tray.setToolTip('Faruk Workspaces');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Aç', click: () => showDashboard() },
+      { label: 'Çıkış', click: () => { app.quit(); } },
+    ]));
+    tray.on('click', () => {
+      if (dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized()) dash.hide();
+      else showDashboard();
+    });
+  }
   tracker = createTracker({
     userDataDir: app.getPath('userData'),
     isAppFocused: () => (!!dash && !dash.isDestroyed() && dash.isFocused()) || !!focusedFrame(),
@@ -5888,6 +5922,152 @@ app.whenReady().then(() => {
   };
   ipcMain.handle('tracker:summary', (_e, days) => tracker.summary(days));
   registerDbIpc();
+  let pinEnabled = false;
+  let pinPaused = false;
+  let pinRect = { x: 280, y: 44, width: 800, height: 600 };
+  let activePinnedWin = null;
+  let pinSyncing = false;
+  let pinClosingWin = null;
+  const pinTrackedWins = new WeakSet();
+  const isTerminalFrameWin = (win) => {
+    if (!win || win.isDestroyed()) return false;
+    for (const f of frames) if (f.win === win) return true;
+    return false;
+  };
+  let pinMoveTimer = null;
+  let pinSyncTimer = null;
+  const releasePinSync = () => {
+    clearTimeout(pinSyncTimer);
+    pinSyncTimer = setTimeout(() => { pinSyncing = false; }, 120);
+  };
+  const syncPinnedBounds = (win, focusWin = false, fromApply = false) => {
+    if (!pinEnabled || pinPaused || (!fromApply && pinSyncing) || !win || win.isDestroyed() || !dash || dash.isDestroyed()) return;
+    if (!dash.isVisible() || dash.isMinimized()) return;
+    const cb = dash.getContentBounds();
+    const z = (dashView && !dashView.webContents.isDestroyed()) ? dashView.webContents.getZoomFactor() : 1;
+    const x = Math.round(cb.x + pinRect.x * z);
+    const y = Math.round(cb.y + pinRect.y * z);
+    const width = Math.max(320, Math.round(pinRect.width * z));
+    const height = Math.max(240, Math.round(pinRect.height * z));
+    const cur = win.getBounds();
+    const sameBounds = Math.abs(cur.x - x) <= 2 && Math.abs(cur.y - y) <= 2 && Math.abs(cur.width - width) <= 2 && Math.abs(cur.height - height) <= 2;
+    const sameParent = win.getParentWindow() === dash;
+    if (sameBounds && sameParent && win.isVisible() && !focusWin) return;
+    pinSyncing = true;
+    try {
+      if (!sameBounds) win.setBounds({ x, y, width, height });
+      if (!sameParent) win.setParentWindow(dash);
+      if (!win.isVisible()) win.showInactive();
+      if (focusWin && !win.isFocused()) win.focus();
+    } catch {}
+    finally { releasePinSync(); }
+  };
+  const applyPinToWin = (win, focusWin = true) => {
+    if (!pinEnabled || pinPaused || pinSyncing || win === pinClosingWin || !isTerminalFrameWin(win) || !dash || dash.isDestroyed()) return;
+    if (activePinnedWin === win) {
+      syncPinnedBounds(win, false, false);
+      return;
+    }
+    pinSyncing = true;
+    try {
+      if (activePinnedWin && activePinnedWin !== win && !activePinnedWin.isDestroyed()) {
+        const prev = activePinnedWin;
+        activePinnedWin = null;
+        try { prev.setParentWindow(null); prev.hide(); } catch {}
+      }
+      if (!pinTrackedWins.has(win)) {
+        pinTrackedWins.add(win);
+        win.on('close', () => {
+          pinClosingWin = win;
+          if (activePinnedWin === win) activePinnedWin = null;
+          setTimeout(() => { if (pinClosingWin === win) pinClosingWin = null; }, 300);
+        });
+        win.on('closed', () => {
+          if (activePinnedWin === win) activePinnedWin = null;
+          if (pinClosingWin === win) pinClosingWin = null;
+        });
+        win.on('hide', () => {
+          if (!pinSyncing && !pinPaused && activePinnedWin === win) activePinnedWin = null;
+        });
+      }
+      activePinnedWin = win;
+      syncPinnedBounds(win, focusWin, true);
+    } finally {
+      releasePinSync();
+    }
+  };
+  const bindDashPinEvents = () => {
+    if (!dash || dash.isDestroyed() || dash._pinBound) return;
+    dash._pinBound = true;
+    for (const ev of ['move', 'resize', 'maximize', 'unmaximize', 'restore']) {
+      dash.on(ev, () => {
+        if (!pinEnabled || pinPaused || !activePinnedWin || activePinnedWin.isDestroyed()) return;
+        clearTimeout(pinMoveTimer);
+        pinMoveTimer = setTimeout(() => {
+          if (pinEnabled && !pinPaused && activePinnedWin && !activePinnedWin.isDestroyed()) {
+            syncPinnedBounds(activePinnedWin, false);
+          }
+        }, 50);
+      });
+    }
+    for (const ev of ['minimize', 'hide']) {
+      dash.on(ev, () => {
+        if (activePinnedWin && !activePinnedWin.isDestroyed() && activePinnedWin.isVisible()) {
+          pinSyncing = true;
+          try { activePinnedWin.hide(); } catch {}
+          finally { pinSyncing = false; }
+        }
+      });
+    }
+    dash.on('show', () => {
+      if (pinEnabled && !pinPaused && activePinnedWin && !activePinnedWin.isDestroyed()) {
+        syncPinnedBounds(activePinnedWin, false);
+      }
+    });
+  };
+  bindDashPinEvents();
+  const validRect = (r) => r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.width) && Number.isFinite(r.height);
+  ipcMain.handle('ui:setPinMode', (e, enabled, rect) => {
+    if (dashView && e.sender !== dashView.webContents) return { ok: false };
+    bindDashPinEvents();
+    pinEnabled = !!enabled;
+    if (validRect(rect)) pinRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    if (!pinEnabled) {
+      pinPaused = false;
+      activePinnedWin = null;
+    } else if (!pinPaused) {
+      const target = (activePinnedWin && !activePinnedWin.isDestroyed() && activePinnedWin.isVisible())
+        ? activePinnedWin
+        : [...frames].map((f) => f.win).find((w) => w && !w.isDestroyed() && w.isVisible());
+      if (target) applyPinToWin(target, false);
+    }
+    return { ok: true, pinEnabled };
+  });
+  ipcMain.handle('ui:pinPause', (e, paused) => {
+    if (dashView && e.sender !== dashView.webContents) return { ok: false };
+    pinPaused = !!paused;
+    if (activePinnedWin && !activePinnedWin.isDestroyed()) {
+      pinSyncing = true;
+      try {
+        if (pinPaused) activePinnedWin.hide();
+        else if (pinEnabled) syncPinnedBounds(activePinnedWin, false);
+      } catch {}
+      finally { pinSyncing = false; }
+    }
+    return { ok: true, pinPaused };
+  });
+  app.on('browser-window-created', (_e, win) => {
+    win.on('show', () => {
+      if (pinEnabled && !pinPaused && !pinSyncing && win !== activePinnedWin && isTerminalFrameWin(win)) {
+        applyPinToWin(win, false);
+      }
+    });
+  });
+  app.on('browser-window-focus', (_e, win) => {
+    if (pinEnabled && !pinPaused && !pinSyncing && win !== activePinnedWin && isTerminalFrameWin(win)) {
+      applyPinToWin(win, false);
+    }
+  });
   ipcMain.handle('tracker:day', (_e, dateStr) => tracker.day(dateStr));
   ipcMain.handle('tracker:export', (_e, range) => tracker.exportData(range));
   ipcMain.handle('tracker:projects', () => tracker.getProjects());
@@ -5994,7 +6174,6 @@ app.whenReady().then(() => {
 let savingFiles = false;
 let shipWaiting = false, shipWaited = false;
 app.on('before-quit', (e) => {
-  if (tracker) tracker.stop();
   if (quitting) return;
   if (savingFiles) return e.preventDefault();
   // Env changes not saved are asked about first, before any job or quit question (the Mac's confirmEnvBeforeQuit), each
@@ -6071,6 +6250,8 @@ function leave() {
   // A layout change of the last second is written before the windows go.
   if (layoutTimer) writeLayout();
   quitting = true;
+  if (tracker) tracker.stop();
+  if (tray) { tray.destroy(); tray = null; }
   // A clean up under way: what runs finishes, nothing more starts (its log says so).
   cleanup.quitting();
   mascot.stop();

@@ -402,9 +402,19 @@
     if (!key || (!e.ctrlKey && !e.altKey && !/^f\d+$/.test(key))) return null;
     return [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', key].filter(Boolean).join('+');
   };
+  let lastWordDelAt = 0;
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
     const k = e.key.toLowerCase();
+    // Throttle held Ctrl+Backspace / Ctrl+Delete so TUI repaints after each word deletion visibly.
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && (e.key === 'Backspace' || e.key === 'Delete')) {
+      const now = performance.now();
+      if (e.repeat && now - lastWordDelAt < 95) {
+        e.preventDefault();
+        return false;
+      }
+      lastWordDelAt = now;
+    }
     if (e.ctrlKey && !e.altKey && k === 'c' && term.hasSelection()) {
       e.preventDefault();
       copySelection();
@@ -963,7 +973,7 @@
     projEl.textContent = '';
     const emptyOpt = document.createElement('option');
     emptyOpt.value = '';
-    emptyOpt.textContent = 'Projem...';
+    emptyOpt.textContent = 'Project...';
     projEl.appendChild(emptyOpt);
     const items = current && !list.includes(current) ? [...list, current] : list;
     for (const p of items) {
@@ -1141,6 +1151,48 @@
   atl.on('term:dragCancel', (m) => {
     if (m && pd && pd.started && !pd.cancelled && m.seq === pd.seq) cancelPaneDrag();
   });
+  // Themed "End this chat?" / "Close this terminal?" confirmation modal (main.js confirmEnd).
+  const ecWrap = document.getElementById('end-confirm');
+  const ecTitle = document.getElementById('ec-title');
+  const ecDetail = document.getElementById('ec-detail');
+  const ecOk = document.getElementById('ec-ok');
+  const ecCancel = document.getElementById('ec-cancel');
+  let activeEndReq = null;
+  const finishEndAsk = (ok) => {
+    if (!activeEndReq) return;
+    const reqId = activeEndReq;
+    activeEndReq = null;
+    if (ecWrap) ecWrap.hidden = true;
+    atl.send('term:askEndReply', { reqId, ok: !!ok });
+    if (!ok) term.focus();
+  };
+  if (ecWrap && ecOk && ecCancel) {
+    ecOk.addEventListener('click', () => finishEndAsk(true));
+    ecCancel.addEventListener('click', () => finishEndAsk(false));
+    ecWrap.addEventListener('click', (e) => { if (e.target === ecWrap) finishEndAsk(false); });
+    window.addEventListener('keydown', (e) => {
+      if (!activeEndReq || ecWrap.hidden) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        finishEndAsk(false);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        finishEndAsk(document.activeElement !== ecCancel);
+      }
+    }, true);
+    atl.on('term:askEnd', (m) => {
+      if (!m || !m.reqId) return;
+      activeEndReq = m.reqId;
+      if (ecTitle) ecTitle.textContent = m.title || 'End this chat?';
+      if (ecDetail) ecDetail.textContent = m.detail || '';
+      ecOk.textContent = m.confirmLabel || 'End Chat';
+      ecCancel.textContent = m.cancelLabel || 'Cancel';
+      ecWrap.hidden = false;
+      ecOk.focus();
+    });
+  }
   term.focus();
   atl.send('term:ready', size());
 })();

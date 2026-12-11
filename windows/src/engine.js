@@ -1496,7 +1496,8 @@ function agyPools(usage, model) {
     const windows = ['fiveHour', 'week'].filter((k) => g[k]);
     const lefts = windows.map((k) => left(g[k])).filter((v) => v !== null);
     const inUse = mine.length ? mine.some((m) => m.name === g.name) : lefts.some((v) => v < 100);
-    if (!inUse && !lefts.some((v) => v < 50)) continue;
+    const isCoreAgy = /\b(gemini|claude)\b/i.test(`${g.name} ${g.models || ''}`);
+    if (!inUse && !isCoreAgy && !lefts.some((v) => v < 50)) continue;
     // Its short name: a family's first word ("Gemini Models": gemini), a single model's last ("Gemini 4 Argon": argon).
     const words = wordsOf(g.name);
     const short = (g.models ? words[0] : words[words.length - 1]) || 'agy';

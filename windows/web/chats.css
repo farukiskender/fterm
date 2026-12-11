@@ -93,7 +93,7 @@
 /* ======================================================================================================================
    A Â· TEK PANO â€” the list is one of the dashboard's panels, in the left column, the live sessions on top of it.
    ====================================================================================================================== */
-#chats { grid-row: 2 / 4; grid-column: 1; resize: horizontal; overflow: auto; }
+#chats { grid-row: 2 / 4; grid-column: 1; overflow: hidden; }
 #chats > header .meta { margin-left: auto; }
 #chats > header .sl-hb { display: grid; place-items: center; width: 2em; height: 100%; color: var(--txt3); }
 #chats > header .sl-hb:hover { color: var(--hi); background: rgba(var(--accent-rgb), .14); }
@@ -161,9 +161,6 @@ html.chats-closed #chats .sl-fb.arrive .fb-shut { animation: sl-fb-in .6s cubic-
 }
 
 /* ---------- the narrow window ---------- */
-@media (max-width: 1250px) {
-  #app { grid-template-columns: 48px minmax(230px, 26%) minmax(0, 1fr) minmax(240px, 24%); }
-}
 @media (max-width: 920px) {
   #chats { height: 70vh; }
 }

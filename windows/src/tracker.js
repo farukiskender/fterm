@@ -142,10 +142,16 @@ function createTracker({
     return { projects: ['CepteFit', 'Orbiterm'], chatProject: {}, projectStats: {} };
   }
 
+  function atomicWriteJson(filePath, obj) {
+    ensureDir();
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
+    fs.renameSync(tmp, filePath);
+  }
+
   function saveProjectsFile() {
     try {
-      ensureDir();
-      fs.writeFileSync(projectsPath, JSON.stringify(projectsData, null, 2), 'utf8');
+      atomicWriteJson(projectsPath, projectsData);
       projectsDirty = false;
     } catch {
       // ignore write errors
@@ -155,8 +161,7 @@ function createTracker({
   function flush() {
     if (dirty) {
       try {
-        ensureDir();
-        fs.writeFileSync(dayPath(currentDate), JSON.stringify(currentData, null, 2), 'utf8');
+        atomicWriteJson(dayPath(currentDate), currentData);
         dirty = false;
       } catch {
         // ignore write errors
@@ -289,11 +294,13 @@ function createTracker({
   }
 
   function day(dateStr) {
-    const target = dateStr || localDateStr();
+    const valid = typeof dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateStr);
+    const target = valid ? dateStr : localDateStr();
     const d = target === currentDate ? { ...currentData } : loadDay(target);
     return { ...d, productivity: calcProductivity(d) };
   }
 
+  let prevCpuSnap = null;
   function getHardware() {
     const cpus = os.cpus() || [];
     let idle = 0;
@@ -303,7 +310,15 @@ function createTracker({
       idle += t.idle;
       total += t.user + t.nice + t.sys + t.idle + t.irq;
     }
-    const cpuPct = total > 0 ? Math.round(((total - idle) / total) * 100) : 0;
+    let cpuPct = 0;
+    if (prevCpuSnap && total > prevCpuSnap.total) {
+      const dTotal = total - prevCpuSnap.total;
+      const dIdle = idle - prevCpuSnap.idle;
+      cpuPct = Math.max(0, Math.min(100, Math.round(((dTotal - dIdle) / dTotal) * 100)));
+    } else if (total > 0) {
+      cpuPct = Math.round(((total - idle) / total) * 100);
+    }
+    prevCpuSnap = { idle, total };
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const usedMem = totalMem - freeMem;
@@ -358,14 +373,17 @@ function createTracker({
   }
 
   function setChatProject(chatId, projectName) {
-    if (!chatId) return getProjects();
+    const id = String(chatId || '').trim();
+    if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') return getProjects();
     const proj = String(projectName || '').trim();
-    if (proj) {
-      projectsData.chatProject[chatId] = proj;
+    if (proj && proj !== '__proto__' && proj !== 'constructor' && proj !== 'prototype') {
+      projectsData.chatProject[id] = proj;
       if (!projectsData.projects.includes(proj)) projectsData.projects.push(proj);
-      if (!projectsData.projectStats[proj]) projectsData.projectStats[proj] = { sec: 0, tokens: 0, models: {} };
+      if (!Object.prototype.hasOwnProperty.call(projectsData.projectStats, proj)) {
+        projectsData.projectStats[proj] = { sec: 0, tokens: 0, models: {} };
+      }
     } else {
-      delete projectsData.chatProject[chatId];
+      delete projectsData.chatProject[id];
     }
     saveProjectsFile();
     return getProjects();

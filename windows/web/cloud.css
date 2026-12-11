@@ -1045,37 +1045,8 @@ small.fr-new .fr-ndg { color: var(--accent-soft); font-weight: 600; }
 #activity .vs-ab[data-view="feedback"],
 #activity .vs-ab[data-view="friends"],
 #activity .vs-ab[data-view="roadmap"],
-#activity .vs-ab[data-view="feed"],
 #activity .vs-ab[data-view="notifications"],
 #activity .vs-ab[data-view="themes"],
 #activity .vs-ab[data-view="board"] {
   display: none !important;
-}
-
-/* Auto-hide leftmost icon bar (#activity) and expand on mouse hover */
-#activity {
-  position: fixed;
-  left: 0;
-  top: 48px;
-  bottom: 26px;
-  width: 48px;
-  z-index: 40;
-  opacity: 0;
-  transform: translateX(-100%);
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, box-shadow 0.2s ease;
-}
-#activity::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  right: -8px;
-  width: 8px;
-  z-index: 41;
-}
-#activity:hover,
-#activity:focus-within {
-  opacity: 1;
-  transform: translateX(0);
-  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.65);
 }

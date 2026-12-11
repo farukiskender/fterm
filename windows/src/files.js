@@ -291,7 +291,11 @@ function createFiles({ shell, saveDialog, appName = () => '', onOpen = () => {},
         try {
           u = new URL(String(b.url || ''));
         } catch {}
-        if (u && ['http:', 'https:', 'mailto:'].includes(u.protocol)) shell.openExternal(u.href).catch(() => {});
+        if (u && ['http:', 'https:', 'mailto:'].includes(u.protocol)) {
+          shell.openExternal(u.href).catch(() => {
+            try { require('child_process').execFile('rundll32.exe', ['url.dll,FileProtocolHandler', u.href], { windowsHide: true }); } catch {}
+          });
+        }
         return null;
       }
       case 'openPath': {

@@ -780,7 +780,9 @@
   // Edit › Find… comes here too (RadarView.swift), so the check is here and not only in the keys below.
   const searchable = () => {
     const app = $('app');
-    return !!app && !app.classList.contains('git-mode') && !app.classList.contains('cloud-mode') && !document.querySelector('.askbox, #cloudui .menu');
+    return !!app && !app.classList.contains('git-mode') && !app.classList.contains('cloud-mode')
+      && !window.TrackerView?.isOpen?.() && !window.DbView?.isOpen?.()
+      && !document.querySelector('.askbox, #cloudui .menu');
   };
   const focusSearch = () => {
     if (!searchable()) return;
