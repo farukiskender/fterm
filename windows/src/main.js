@@ -5657,7 +5657,7 @@ function buildMenu() {
     {
       label: 'Edit',
       submenu: [
-        { role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll', registerAccelerator: false },
+        { role: 'undo', registerAccelerator: false }, { role: 'redo', registerAccelerator: false }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll', registerAccelerator: false },
         // The terminal in front's, as the Mac's Edit menu has them (iTerm2's find bar, its Clear Buffer); off elsewhere
         // (syncTerminalItems).
         { type: 'separator' },
