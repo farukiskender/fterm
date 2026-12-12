@@ -2662,10 +2662,16 @@ function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!
       f.steppedAside = true;
       pushWinOpen();
     } else {
-      pinToDash(f.win);
-      prepareWinForPin(f.win);
-      f.win.show();
-      f.win.focus();
+      if (isPinActive()) {
+        prepareWinForPin(f.win);
+        f.win.show();
+        finalizeWinForPin(f.win);
+        f.win.focus();
+      } else {
+        pinToDash(f.win);
+        f.win.show();
+        f.win.focus();
+      }
       touchTerminal(id);
       pushWinOpen();
     }
@@ -3616,11 +3622,18 @@ function setPinned(f, on) {
 function showFrame(f, id, keepPlace = false) {
   if (!f || f.win.isDestroyed()) return false;
   f.steppedAside = false;
-  if (!keepPlace && !f.win.isVisible() && !PROBE) f.win.setBounds(wholeOnDisplay(f.win.getBounds(), chatHome()));
   if (f.win.isMinimized()) f.win.restore();
-  pinToDash(f.win);
-  f.win.show();
-  f.win.focus();
+  if (isPinActive()) {
+    prepareWinForPin(f.win);
+    f.win.show();
+    finalizeWinForPin(f.win);
+    f.win.focus();
+  } else {
+    if (!keepPlace && !f.win.isVisible() && !PROBE) f.win.setBounds(wholeOnDisplay(f.win.getBounds(), chatHome()));
+    pinToDash(f.win);
+    f.win.show();
+    f.win.focus();
+  }
   focusPane(f, id || f.focus);
   if (chats.has(f.focus)) touchTerminal(f.focus);
   pushWinOpen();
@@ -3717,7 +3730,6 @@ function undoClose() {
 function showChat(id) {
   const c = chats.get(id);
   if (!c || !c.win || c.win.isDestroyed()) return false;
-  prepareWinForPin(c.win);
   return showFrame(c.frame, id);
 }
 
@@ -3755,8 +3767,10 @@ function revealOutside(pid) {
 
 const lastNewTermAt = new Map();
 const lastOpenSidAt = new Map();
+let isPinActive = () => false;
 let isPinCovering = () => false;
 let prepareWinForPin = () => {};
+let finalizeWinForPin = () => {};
 
 function openSession(sid, fork) {
   if (!sid) return false;
@@ -6005,6 +6019,7 @@ app.whenReady().then(() => {
     return false;
   };
   let pinMoveTimer = null;
+  let pinSwitchUntil = 0;
   const calcPinBounds = () => {
     if (!dash || dash.isDestroyed()) return null;
     const cb = dash.getContentBounds();
@@ -6016,10 +6031,21 @@ app.whenReady().then(() => {
       height: Math.max(240, Math.round(pinRect.height * z)),
     };
   };
-  isPinCovering = () => !!(pinEnabled && !pinPaused && activePinnedWin && !activePinnedWin.isDestroyed() && activePinnedWin.isVisible());
+  isPinActive = () => !!(pinEnabled && !pinPaused && dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized());
+  isPinCovering = () => !!(isPinActive() && activePinnedWin && !activePinnedWin.isDestroyed() && activePinnedWin.isVisible());
   const pushPinVisibility = () => {
     if (dash && !dash.isDestroyed()) {
       toDash(`visibility(${dash.isVisible() && !dash.isMinimized()}, ${!!BaseWindow.getFocusedWindow()}, ${isPinCovering()})`);
+    }
+  };
+  const hideOtherTerminalWins = (keepWin) => {
+    for (const fr of frames) {
+      const w = fr.win;
+      if (!w || w === keepWin || w.isDestroyed()) continue;
+      if (w.isVisible()) {
+        try { w.hide(); } catch {}
+      }
+      try { if (w.getParentWindow()) w.setParentWindow(null); } catch {}
     }
   };
   const trackPinWin = (win) => {
@@ -6044,28 +6070,50 @@ app.whenReady().then(() => {
   prepareWinForPin = (win) => {
     if (!win || win.isDestroyed()) return;
     if (pinClosingWin === win) pinClosingWin = null;
-    if (!pinEnabled || pinPaused || !dash || dash.isDestroyed() || !dash.isVisible() || dash.isMinimized()) return;
-    if (!isTerminalFrameWin(win)) return;
+    if (!isPinActive() || !isTerminalFrameWin(win)) return;
     const b = calcPinBounds();
     if (!b) return;
     trackPinWin(win);
     pinSyncing = true;
+    pinSwitchUntil = Date.now() + 350;
     try {
-      if (activePinnedWin && activePinnedWin !== win && !activePinnedWin.isDestroyed()) {
-        const prev = activePinnedWin;
-        activePinnedWin = null;
-        try { prev.setParentWindow(null); prev.hide(); } catch {}
-      }
+      activePinnedWin = win;
+      hideOtherTerminalWins(win);
+      if (win.isMinimized()) win.restore();
       win.setBounds(b);
       if (win.getParentWindow() !== dash) win.setParentWindow(dash);
+    } catch {}
+    finally { pinSyncing = false; }
+  };
+  finalizeWinForPin = (win) => {
+    if (!win || win.isDestroyed() || !isPinActive() || !isTerminalFrameWin(win)) return;
+    const b = calcPinBounds();
+    if (!b) return;
+    pinSyncing = true;
+    try {
       activePinnedWin = win;
+      if (win.getParentWindow() !== dash) win.setParentWindow(dash);
+      const cur = win.getBounds();
+      if (Math.abs(cur.x - b.x) > 2 || Math.abs(cur.y - b.y) > 2 || Math.abs(cur.width - b.width) > 2 || Math.abs(cur.height - b.height) > 2) {
+        win.setBounds(b);
+      }
     } catch {}
     finally { pinSyncing = false; }
     pushPinVisibility();
+    setImmediate(() => {
+      if (!isPinActive() || activePinnedWin !== win || win.isDestroyed() || !win.isVisible()) return;
+      const b2 = calcPinBounds();
+      if (!b2) return;
+      const c2 = win.getBounds();
+      if (Math.abs(c2.x - b2.x) > 2 || Math.abs(c2.y - b2.y) > 2 || Math.abs(c2.width - b2.width) > 2 || Math.abs(c2.height - b2.height) > 2) {
+        pinSyncing = true;
+        try { win.setBounds(b2); } catch {}
+        finally { pinSyncing = false; }
+      }
+    });
   };
   const syncPinnedBounds = (win, focusWin = false, fromApply = false) => {
-    if (!pinEnabled || pinPaused || (!fromApply && pinSyncing) || !win || win.isDestroyed() || !dash || dash.isDestroyed()) return;
-    if (!dash.isVisible() || dash.isMinimized()) return;
+    if (!isPinActive() || (!fromApply && pinSyncing) || !win || win.isDestroyed()) return;
     const b = calcPinBounds();
     if (!b) return;
     const { x, y, width, height } = b;
@@ -6084,20 +6132,17 @@ app.whenReady().then(() => {
     pushPinVisibility();
   };
   const applyPinToWin = (win, focusWin = true) => {
-    if (!pinEnabled || pinPaused || pinSyncing || win === pinClosingWin || !isTerminalFrameWin(win) || !dash || dash.isDestroyed()) return;
+    if (!isPinActive() || pinSyncing || win === pinClosingWin || !isTerminalFrameWin(win)) return;
     if (activePinnedWin === win) {
       syncPinnedBounds(win, false, false);
       return;
     }
     pinSyncing = true;
+    pinSwitchUntil = Date.now() + 350;
     try {
-      if (activePinnedWin && activePinnedWin !== win && !activePinnedWin.isDestroyed()) {
-        const prev = activePinnedWin;
-        activePinnedWin = null;
-        try { prev.setParentWindow(null); prev.hide(); } catch {}
-      }
       trackPinWin(win);
       activePinnedWin = win;
+      hideOtherTerminalWins(win);
       syncPinnedBounds(win, focusWin, true);
     } finally {
       pinSyncing = false;
@@ -6168,13 +6213,13 @@ app.whenReady().then(() => {
   });
   app.on('browser-window-created', (_e, win) => {
     win.on('show', () => {
-      if (pinEnabled && !pinPaused && !pinSyncing && win !== activePinnedWin && isTerminalFrameWin(win)) {
+      if (isPinActive() && !pinSyncing && Date.now() >= pinSwitchUntil && win !== activePinnedWin && isTerminalFrameWin(win)) {
         applyPinToWin(win, false);
       }
     });
   });
   app.on('browser-window-focus', (_e, win) => {
-    if (pinEnabled && !pinPaused && !pinSyncing && win !== activePinnedWin && isTerminalFrameWin(win)) {
+    if (isPinActive() && !pinSyncing && Date.now() >= pinSwitchUntil && win !== activePinnedWin && win.isVisible() && isTerminalFrameWin(win)) {
       applyPinToWin(win, false);
     }
   });

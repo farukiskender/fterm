@@ -477,8 +477,61 @@
       if (smartEscPending && screenSnapshot() !== smartEscPending.before) cancelSmartEsc();
     });
   });
+  const MODAL_HINT_RE = /\b(esc\s+(to\s+)?(close|cancel|exit|back|dismiss|quit|go\s+back)|press\s+esc|esc:\s*(close|back|exit|cancel)|enter\s+to\s+(select|confirm|save))\b|↑\/↓|↑↓/i;
+  const PLACEHOLDER_RE = /\(shift\+tab to cycle\)$|^Try\s+"|^Type\s+|^Ask\s+|^Message\s+|^Send\s+/i;
+  const isAtEmptyAiPrompt = () => {
+    try {
+      const b = term.buffer.active;
+      const bottom = b.baseY + term.rows - 1;
+      const footerTop = Math.max(b.baseY, bottom - 7);
+      let footer = '';
+      for (let y = footerTop; y <= bottom; y++) {
+        const l = b.getLine(y);
+        if (l) footer += l.translateToString(true) + '\n';
+      }
+      if (MODAL_HINT_RE.test(footer)) return false;
+      const scanTop = Math.max(b.baseY, bottom - 15);
+      for (let y = bottom; y >= scanTop; y--) {
+        const l = b.getLine(y);
+        const raw = l ? l.translateToString(true) : '';
+        const chars = [...raw];
+        let lead = 0;
+        while (lead < chars.length && (chars[lead] === ' ' || PROMPT_BOX.includes(chars[lead]))) lead++;
+        if (lead >= chars.length) continue;
+        const mark = chars[lead];
+        if (!'>❯›!→'.includes(mark)) continue;
+        if (mark === '!') return false;
+        let rest = chars.slice(lead + 1).join('').trim();
+        while (rest && PROMPT_BOX.includes(rest[rest.length - 1])) rest = rest.slice(0, -1).trim();
+        const cursorOnLine = b.baseY + b.cursorY === y;
+        if (cursorOnLine && b.cursorX > lead + 2) return false;
+        return !rest || PLACEHOLDER_RE.test(rest);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
   const triggerSmartEsc = () => {
-    if (info && info.status === 'busy') {
+    if (info && (info.status === 'busy' || info.status === 'waiting')) {
+      cancelSmartEsc();
+      term.input('\x1b', true);
+      return;
+    }
+    if (info && info.status === 'ended') {
+      cancelSmartEsc();
+      atl.send('term:escClose');
+      return;
+    }
+    // Idle at empty AI prompt (no modal/menu open): close immediately without sending Esc to PTY
+    // so AI CLI double-Esc listeners (e.g. agy rewind hint) do not redraw and block closing.
+    if (isAtEmptyAiPrompt()) {
+      cancelSmartEsc();
+      atl.send('term:escClose');
+      return;
+    }
+    // Plain shell full-screen TUI (vim/less/htop): always forward Esc.
+    if (!aiOn() && term.buffer.active.type === 'alternate') {
       cancelSmartEsc();
       term.input('\x1b', true);
       return;
@@ -492,7 +545,7 @@
       if (smartEscPending !== pending) return;
       smartEscPending = null;
       if (screenSnapshot() === pending.before) atl.send('term:escClose');
-    }, 250);
+    }, 220);
     smartEscPending = pending;
   };
   term.attachCustomKeyEventHandler((e) => {
