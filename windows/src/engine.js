@@ -21,6 +21,26 @@ const { createCodexHooks, codexSession } = require('./codexhooks');
 const { createCursorHooks } = require('./cursorhooks');
 const { readCursorUsage } = require('./cursorusage');
 const { isCodexLogIn } = require('./chattrash');
+const { which } = require('./terminals');
+
+function spawnHidden(cmdName, args, stdio) {
+  const exe = WIN ? (which(`${cmdName}.exe`) || which(`${cmdName}.cmd`) || which(cmdName)) : which(cmdName);
+  if (!exe) return null;
+  if (WIN && /\.(cmd|bat)$/i.test(exe)) {
+    const line = [exe, ...args].map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
+    return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
+      stdio,
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+      env: process.env,
+    });
+  }
+  return spawn(exe, args, {
+    stdio,
+    windowsHide: true,
+    env: process.env,
+  });
+}
 
 const HOME = os.homedir();
 const WIN = process.platform === 'win32';
@@ -2083,13 +2103,9 @@ class RadarEngine {
   // stdio is the default, and older Codex (0.104) refuses the flag and exits.
   refreshCodexUsage() {
     if (this.codexUsagePending || this.stopped || !this.codexRunning()) return;
+    const child = spawnHidden('codex', ['app-server'], ['pipe', 'pipe', 'ignore']);
+    if (!child) return;
     this.codexUsagePending = true;
-    const child = spawn('codex app-server', [], {
-      stdio: ['pipe', 'pipe', 'ignore'],
-      windowsHide: true,
-      shell: true,
-      env: process.env,
-    });
     // Without codex installed the shell exits at once and a write to it fails later (EPIPE); unheard, that error
     // would take the whole app down.
     child.stdin.on('error', () => {});
@@ -2164,13 +2180,9 @@ class RadarEngine {
     if (this.agyUsagePending || this.stopped || !this.agyRunning()) return;
     // Not while an Antigravity turn works: each `agy -p /usage` writes the conversation's summary back as idle.
     for (const O of this.others.values()) if (O.tool === 'Antigravity' && O.endedAt === 0 && O.turnOpen === true) return;
+    const child = spawnHidden('agy', ['-p', '/usage', '--output-format', 'json', '--log-file', 'NUL'], ['ignore', 'pipe', 'ignore']);
+    if (!child) return;
     this.agyUsagePending = true;
-    const child = spawn('agy -p "/usage" --output-format json --log-file NUL', [], {
-      stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true,
-      shell: true,
-      env: process.env,
-    });
     let out = '';
     let settled = false;
     const finish = () => {

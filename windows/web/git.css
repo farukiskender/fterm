@@ -28,47 +28,72 @@
    panels' room. */
 #app.git-mode #chats, #app.git-mode #mapwrap, #app.git-mode #right, #app.git-mode #bottom { display: none; }
 
-/* ---- the dashboard's auto-hiding left activity bar (slides out on left-edge hover) ---- */
+/* ---- the dashboard's auto-hiding left activity dock (vertically centered, sized to icons) ---- */
 #app #activity {
   position: fixed;
   left: 0;
-  top: 52px;
-  bottom: 26px;
-  width: 50px;
+  top: 50%;
+  bottom: auto;
+  width: 52px;
+  height: auto;
   z-index: 65;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 8px 0;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 6px;
   background: rgba(var(--surface-rgb, 16, 17, 19), 0.94);
   -webkit-backdrop-filter: blur(14px) saturate(1.3);
   backdrop-filter: blur(14px) saturate(1.3);
   border: 1px solid var(--border);
   border-left: 0;
-  border-radius: 0 6px 6px 0;
-  opacity: 0;
-  transform: translateX(-100%);
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, box-shadow 0.18s ease;
+  border-radius: 0 12px 12px 0;
+  transform: translate(-100%, -50%);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
 }
+/* Generous invisible hover trigger zone along the left edge so opening the dock is effortless */
 #app #activity::before {
   content: "";
   position: absolute;
-  top: 12%;
-  bottom: 12%;
-  right: -10px;
-  width: 10px;
+  top: -36px;
+  bottom: -36px;
+  right: -22px;
+  width: 22px;
   z-index: 66;
   pointer-events: auto;
-  border-right: 2px solid rgba(var(--accent-rgb, 63, 224, 208), 0.35);
-  border-radius: 0 2px 2px 0;
+}
+/* Subtle centered handle pill peeking at the left edge when collapsed */
+#app #activity::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -5px;
+  width: 4px;
+  height: 44px;
+  transform: translateY(-50%);
+  border-radius: 0 4px 4px 0;
+  background: rgba(var(--accent-rgb, 63, 224, 208), 0.45);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb, 63, 224, 208), 0.28);
+  pointer-events: none;
+  transition: opacity 0.16s ease, width 0.16s ease;
 }
 #app #activity:hover,
 #app #activity:focus-within {
-  opacity: 1;
-  transform: translateX(0);
-  box-shadow: 10px 0 28px rgba(0, 0, 0, 0.65), 0 0 16px rgba(var(--accent-rgb, 63, 224, 208), 0.14);
+  transform: translate(0, -50%);
+  box-shadow: 10px 0 28px rgba(0, 0, 0, 0.65), 0 0 18px rgba(var(--accent-rgb, 63, 224, 208), 0.16);
+}
+#app #activity:hover::before,
+#app #activity:focus-within::before {
+  top: 0;
+  bottom: 0;
+  right: -8px;
+  width: 8px;
+}
+#app #activity:hover::after,
+#app #activity:focus-within::after {
+  opacity: 0;
 }
 #activity .vs-ab { position: relative; display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 6px; cursor: pointer; outline: none; transition: background 0.14s ease, transform 0.12s ease; }
 #activity .vs-ab:hover { background: var(--hover); }
