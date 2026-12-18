@@ -449,6 +449,8 @@ const engine = createEngine({
   isAppPid: (pid) => (terminals.list().find((t) => t.pid === pid) || {}).id || false,
   // The name typed for a chat in the list: the session cards, the MCP list and the rest show it too (the Mac's ChatNames).
   nameOf: (id) => chatlist.title(id),
+  // Never spawn external CLI usage probes (agy/codex) while user is in another app or fullscreen game.
+  shouldRefreshUsage: () => !!(dash && !dash.isDestroyed() && dash.isFocused()) || !!focusedFrame(),
   // An AI session left "busy": the notes it was working in let it go (notesai.js; the Mac's NotesTools.sessionIdle).
   onSessionIdle(pid) {
     try {
@@ -714,6 +716,7 @@ const files = createFiles({
   saveDialog: (options) => dialog.showSaveDialog(dash || undefined, options),
   // A link in a Markdown preview to a text file beside it, or Source Control's Open File.
   onOpen: (p, line, cwd) => showFileInEditor(p, line, null, cwd),
+  onRun: (p) => runFileInTerminal(p),
   userActed: (ms, press) => Date.now() - (press ? userInput.press : userInput.any) < ms,
   confirmWrite: async (p, from) =>
     (await dialog.showMessageBox(dash || undefined, {
@@ -2612,14 +2615,48 @@ let chatCascade = 0;
 // `transparent` needs a frameless one, which can't be resized), so the whole window is 90% opaque, its text and title bar
 // too, where the Mac keeps the text solid.
 const WINDOW_OPACITY = 0.9;
-function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!claudeArgs, sessionId, title, show = true, into = null, account = null }) {
+function runFileInTerminal(filePath) {
+  if (!filePath) return;
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  const dir = path.dirname(filePath);
+  const name = path.basename(filePath);
+  const psQ = (s) => `'${String(s).replace(/'/g, "''")}'`;
+  const shQ = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+  let cmd = '';
+  if (process.platform === 'win32') {
+    const q = psQ(filePath);
+    if (ext === 'py' || ext === 'pyw') cmd = `python ${q}`;
+    else if (ext === 'js' || ext === 'mjs' || ext === 'cjs') cmd = `node ${q}`;
+    else if (ext === 'ts' || ext === 'mts') cmd = `npx tsx ${q}`;
+    else if (ext === 'ps1') cmd = `& ${q}`;
+    else if (ext === 'bat' || ext === 'cmd') cmd = `& cmd /c ${q}`;
+    else if (ext === 'sh') cmd = `bash ${q}`;
+    else if (ext === 'rb') cmd = `ruby ${q}`;
+    else if (ext === 'php') cmd = `php ${q}`;
+    else if (ext === 'go') cmd = `go run ${q}`;
+    else cmd = `& ${q}`;
+  } else {
+    const q = shQ(filePath);
+    if (ext === 'py' || ext === 'pyw') cmd = `python3 ${q}`;
+    else if (ext === 'js' || ext === 'mjs' || ext === 'cjs') cmd = `node ${q}`;
+    else if (ext === 'ts' || ext === 'mts') cmd = `npx tsx ${q}`;
+    else if (ext === 'sh') cmd = `bash ${q}`;
+    else if (ext === 'rb') cmd = `ruby ${q}`;
+    else if (ext === 'php') cmd = `php ${q}`;
+    else if (ext === 'go') cmd = `go run ${q}`;
+    else cmd = q;
+  }
+  openChatWindow({ cwd: dir, claudeArgs: null, title: name, runCommand: cmd });
+}
+
+function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!claudeArgs, sessionId, title, show = true, into = null, account = null, runCommand = null }) {
   // The terminal's own page, in a view: it moves between tabs, panes and windows with its session running on.
   const view = new WebContentsView({ webPreferences: webPrefs() });
   view.setBackgroundColor(themes.color('--code-bg'));
   const wc = view.webContents;
   bootFor(wc, { termFont: termFontSize(), termFamily: termFont.chosen(), keys: shortcuts.forTerminal(), chatId: id });
   // `account`: the id of the Claude account it runs under (null: the default one), for a terminal's env and for the chip.
-  const c = { page: view, frame: null, sessionId, cwd, claude, claudeArgs, title: title || path.basename(cwd || os.homedir()), startedAt: Date.now(), account };
+  const c = { page: view, frame: null, sessionId, cwd, claude, claudeArgs, title: title || path.basename(cwd || os.homedir()), startedAt: Date.now(), account, runCommand };
   // Its window's: the tabs and panes of a window show, hide and stay on top together.
   Object.defineProperties(c, {
     win: { get: () => (c.frame ? c.frame.win : null) },
@@ -4000,8 +4037,16 @@ ipcMain.on('term:ready', (e, { cols, rows }) => {
   // reloaded) attaches to it.
   if (terminals.has(id)) terminals.attach(id, cols, rows);
   else {
+    const pendingRun = c.runCommand;
+    c.runCommand = null;
     terminals
       .spawn({ id, cwd: c.cwd, claudeArgs: c.claudeArgs, cols, rows, title: c.title, account: spawnAccount(c) })
+      .then(() => {
+        if (!pendingRun) return;
+        setTimeout(() => {
+          if (terminals.has(id)) terminals.write(id, `${pendingRun}\r`);
+        }, 350);
+      })
       .catch((err) => send(c.page, 'term:data', `\r\n\x1b[31m${err.message}\x1b[0m\r\n`));
   }
   sendInfo(id, c);

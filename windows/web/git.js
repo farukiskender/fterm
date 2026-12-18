@@ -290,9 +290,10 @@ window.GitView = (() => {
   function fileRow(r, f, depth) {
     const key = `f:${r.root}|${f.path}|${f.staged ? 1 : 0}`;
     const side = sideOf(f);
+    const revBtn = `<a class="vs-al" data-act="reveal" title="${WIN ? 'Go to Folder (File Explorer)' : 'Reveal in Finder'}">${ci('folder-opened')}</a>`;
     const acts = f.staged
-      ? `<a class="vs-al" data-act="open" title="Open File">${ci('go-to-file')}</a><a class="vs-al" data-act="unstage" title="Unstage Changes">${ci('remove')}</a>`
-      : `<a class="vs-al" data-act="open" title="Open File">${ci('go-to-file')}</a><a class="vs-al" data-act="discard" title="Discard Changes">${ci('discard')}</a><a class="vs-al" data-act="stage" title="Stage Changes">${ci('add')}</a>`;
+      ? `<a class="vs-al" data-act="open" title="Open File">${ci('go-to-file')}</a>${revBtn}<a class="vs-al" data-act="unstage" title="Unstage Changes">${ci('remove')}</a>`
+      : `<a class="vs-al" data-act="open" title="Open File">${ci('go-to-file')}</a>${revBtn}<a class="vs-al" data-act="discard" title="Discard Changes">${ci('discard')}</a><a class="vs-al" data-act="stage" title="Stage Changes">${ci('add')}</a>`;
     const claude = f.editors && f.editors.length ? '<div class="vs-deco" title="Edited by a Claude session">✦</div>' : '';
     const body =
       `<div class="vs-res${f.status === 'D' ? ' strike' : ''}"><div class="vs-name"><div class="vs-il" data-l="${esc(f.status)}">` +
@@ -700,6 +701,7 @@ window.GitView = (() => {
       const st = window.GitEditor.state() || { ignoreTrim: stored('git.ignoreTrim', '1') === '1', collapse: stored('git.collapse', '0') === '1', inline: stored('git.inline', '0') === '1' };
       acts =
         `<a class="vs-al" data-act="open-file" title="Open File">${ci('go-to-file')}</a>` +
+        `<a class="vs-al" data-act="reveal-file" title="${WIN ? 'Go to Folder (File Explorer)' : 'Reveal in Finder'}">${ci('folder-opened')}</a>` +
         `<a class="vs-al" data-act="prev-change" title="Previous Change">${ci('arrow-up')}</a><a class="vs-al" data-act="next-change" title="Next Change">${ci('arrow-down')}</a>` +
         `<a class="vs-al${st.ignoreTrim ? '' : ' on'}" data-act="toggle-whitespace" title="Show Leading/Trailing Whitespace Differences">${ci('whitespace')}</a>` +
         `<a class="vs-al${st.collapse ? ' on' : ''}" data-act="toggle-collapse" title="Collapse Unchanged Regions">${ci('map')}</a>` +
@@ -987,6 +989,7 @@ window.GitView = (() => {
       if (a === 'discard-all') return discard(root, r.files.filter((f) => !f.staged));
       const p = rowEl.dataset.path;
       if (a === 'open') return openFile(`${root}/${p}`, root);
+      if (a === 'reveal') return revealFile(`${root}/${p}`);
       if (a === 'stage') return act('stage', root, [p]);
       if (a === 'unstage') return act('unstage', root, [p]);
       if (a === 'discard') return discard(root, r.files.filter((f) => f.path === p && !f.staged));
@@ -1021,6 +1024,9 @@ window.GitView = (() => {
   function openFile(abs, root) {
     if (!FE) return openInVSCode(abs);
     window.webkit.messageHandlers.files.postMessage({ type: 'openPath', path: abs, cwd: root || '' });
+  }
+  function revealFile(abs) {
+    window.webkit?.messageHandlers?.files?.postMessage({ type: 'reveal', path: abs });
   }
   // A middle click closes a tab, as in VS Code.
   edEl.addEventListener('auxclick', (e) => {
@@ -1057,6 +1063,7 @@ window.GitView = (() => {
     const E = window.GitEditor;
     if (a === 'close-editor') return closeTab('diff');
     if (a === 'open-file') return edEl.dataset.abs && openFile(edEl.dataset.abs, editor?.root);
+    if (a === 'reveal-file') return edEl.dataset.abs && revealFile(edEl.dataset.abs);
     if (a === 'prev-change' || a === 'next-change') return E.reveal(a === 'next-change' ? 1 : -1);
     const toggles = { 'toggle-whitespace': 'whitespace', 'toggle-collapse': 'collapse', 'toggle-inline': 'inline' };
     if (toggles[a]) {

@@ -1733,6 +1733,9 @@ class RadarEngine {
     // The name typed for a chat in the list (chatlist.js), by its id or the conversation's (`alt`), else null: what the engine
     // hands out carries it in place of the AI's title, as the Mac's ChatNames.resolve, so every screen shows the same name.
     this.nameOf = typeof opts.nameOf === 'function' ? opts.nameOf : null;
+    this.shouldRefreshUsage = typeof opts.shouldRefreshUsage === 'function' ? opts.shouldRefreshUsage : null;
+    this.agyUsageAt = 0;
+    this.codexUsageAt = 0;
     this.handlers = { onInit: opts.onInit, onState: opts.onState, onEvents: opts.onEvents, onHistory: opts.onHistory, onSessionIdle: opts.onSessionIdle, onCustomTitle: opts.onCustomTitle };
     this.busyPids = new Set(); // the AI sessions busy at the last state: the notes hear when one leaves
 
@@ -2103,8 +2106,12 @@ class RadarEngine {
   // stdio is the default, and older Codex (0.104) refuses the flag and exits.
   refreshCodexUsage() {
     if (this.codexUsagePending || this.stopped || !this.codexRunning()) return;
+    if (this.shouldRefreshUsage && !this.shouldRefreshUsage()) return;
+    const now = Date.now();
+    if (now - this.codexUsageAt < 180_000) return;
     const child = spawnHidden('codex', ['app-server'], ['pipe', 'pipe', 'ignore']);
     if (!child) return;
+    this.codexUsageAt = now;
     this.codexUsagePending = true;
     // Without codex installed the shell exits at once and a write to it fails later (EPIPE); unheard, that error
     // would take the whole app down.
@@ -2178,10 +2185,14 @@ class RadarEngine {
   // runaways.js knows for no chat of the user's.
   refreshAgyUsage() {
     if (this.agyUsagePending || this.stopped || !this.agyRunning()) return;
+    if (this.shouldRefreshUsage && !this.shouldRefreshUsage()) return;
+    const now = Date.now();
+    if (now - this.agyUsageAt < 180_000) return;
     // Not while an Antigravity turn works: each `agy -p /usage` writes the conversation's summary back as idle.
     for (const O of this.others.values()) if (O.tool === 'Antigravity' && O.endedAt === 0 && O.turnOpen === true) return;
     const child = spawnHidden('agy', ['-p', '/usage', '--output-format', 'json', '--log-file', 'NUL'], ['ignore', 'pipe', 'ignore']);
     if (!child) return;
+    this.agyUsageAt = now;
     this.agyUsagePending = true;
     let out = '';
     let settled = false;

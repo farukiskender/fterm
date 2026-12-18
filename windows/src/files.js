@@ -221,7 +221,7 @@ function inside(p, roots) {
 //   opened from, "a link in a Markdown preview" or "Source Control"); true to save it
 // - repositories(): the repositories Source Control lists (git.js's): its Open File opens a file in one of them
 // - home: the user's folder (os.homedir())
-function createFiles({ shell, saveDialog, appName = () => '', onOpen = () => {}, userActed = () => false, confirmWrite = async () => false, repositories = () => [], home = '' }) {
+function createFiles({ shell, saveDialog, appName = () => '', onOpen = () => {}, onRun = () => {}, userActed = () => false, confirmWrite = async () => false, repositories = () => [], home = '' }) {
   // The files the page may read: those opened in it (a Ctrl-click, a link in a Markdown preview, Source Control's Open
   // File, a Save As). Those it may also write: the ones the app opened (a Ctrl-click, a Save As), and one the page asked
   // for (a Markdown link, Open File) once the user agreed to save it. The page alone never makes a file writable.
@@ -284,8 +284,18 @@ function createFiles({ shell, saveDialog, appName = () => '', onOpen = () => {},
         if (mine(p) && userActed(1000, true)) openOutside(p);
         return null;
       case 'reveal':
-        if (mine(p)) shell.showItemInFolder(p);
+        if (p && (mine(p) || canOpen(p)) && fs.existsSync(p)) shell.showItemInFolder(p);
         return null;
+      case 'run': {
+        if (!p || !(mine(p) || canOpen(p)) || !userActed(1000, true) || !fs.existsSync(p)) return null;
+        const ext = path.extname(p).slice(1).toLowerCase();
+        if (ext === 'html' || ext === 'htm' || ext === 'svg') {
+          shell.openPath(p).catch(() => {});
+          return { ok: true, mode: 'browser' };
+        }
+        onRun(p);
+        return { ok: true, mode: 'terminal' };
+      }
       case 'openURL': {
         let u = null;
         try {

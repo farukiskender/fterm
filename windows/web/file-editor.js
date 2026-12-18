@@ -668,11 +668,30 @@ window.FileEditor = (() => {
     }));
   }
 
+  const RUNNABLE = new Set(['html', 'htm', 'svg', 'py', 'pyw', 'js', 'mjs', 'cjs', 'ts', 'mts', 'ps1', 'bat', 'cmd', 'sh', 'rb', 'php', 'go']);
+  const BROWSER_RUN = new Set(['html', 'htm', 'svg']);
+  const extOf = (p) => {
+    const b = String(p || '').split(/[\\/]/).pop() || '';
+    const i = b.lastIndexOf('.');
+    return i > 0 ? b.slice(i + 1).toLowerCase() : '';
+  };
+
   // The toolbar's buttons: { act, icon (a codicon), title, label }.
   function actions(id) {
     const t = byId(id);
     if (!t) return [];
     const out = [];
+    if (!t.untitled && t.path) {
+      const ext = extOf(t.path);
+      if (RUNNABLE.has(ext)) {
+        out.push({
+          act: 'run',
+          icon: 'play',
+          title: BROWSER_RUN.has(ext) ? 'Open in Browser (F5)' : 'Run in Terminal (F5)',
+          label: BROWSER_RUN.has(ext) ? 'Preview' : 'Run',
+        });
+      }
+    }
     if (t.md) {
       out.push(t.mode === 'preview'
         ? { act: 'mode', icon: 'edit', title: `Edit the Markdown (${KEY.preview})`, label: 'Edit' }
@@ -681,7 +700,7 @@ window.FileEditor = (() => {
     if (t.untitled) out.push({ act: 'save', icon: 'save', title: `Save As… (${KEY.save})` });
     else {
       out.push({ act: 'external', icon: 'go-to-file', title: `Open in ${t.app || 'its app'}` });
-      out.push({ act: 'reveal', icon: 'folder-opened', title: WIN ? 'Reveal in File Explorer' : 'Reveal in Finder' });
+      out.push({ act: 'reveal', icon: 'folder-opened', title: WIN ? 'Go to Folder (File Explorer)' : 'Reveal in Finder' });
     }
     return out;
   }
@@ -689,6 +708,7 @@ window.FileEditor = (() => {
   function act(a) {
     const t = cur();
     if (!t) return;
+    if (a === 'run') return save(t).then(() => files('run', { path: t.path }));
     if (a === 'mode') return toggleMode();
     if (a === 'save') return saveAs(t);
     if (a === 'external') return save(t).then(() => files('external', { path: t.path }));
@@ -744,6 +764,7 @@ window.FileEditor = (() => {
     if (cmd && !e.shiftKey && key === 's') return stop() && (t.untitled ? saveAs(t) : save(t));
     if (cmd && e.shiftKey && key === 'v') return stop() && toggleMode();
     if (cmd && e.shiftKey && key === 'p' && t.mode === 'code' && editor) return stop() && (editor.focus(), editor.trigger('keyboard', 'editor.action.quickCommand'));
+    if (e.key === 'F5' && !e.ctrlKey && !e.metaKey && !e.altKey && !t.untitled && t.path && RUNNABLE.has(extOf(t.path))) return stop() && act('run');
   }, true);
 
   return {
