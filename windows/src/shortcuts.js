@@ -21,7 +21,7 @@
 
 const ACTIONS = [
   // VS Code's: Ctrl+N a new file in Source Control's editor, Ctrl+Shift+N a new window (here a terminal).
-  { id: 'newTerminal', group: 'Chats', title: 'New terminal', combo: 'ctrl+shift+n' },
+  { id: 'newTerminal', group: 'Chats', title: 'New terminal', combo: 'ctrl+t' },
   { id: 'newFile', group: 'Editor', title: 'New file', combo: 'ctrl+n' },
   // Its keys (its mouse button is the card's other row). Antigravity approves its subagents' steps with Ctrl+K: in a
   // terminal it runs in, the Ring's keys stay its own (pages/terminal.js).
@@ -29,7 +29,7 @@ const ACTIONS = [
   // A tab in the terminal window in front (the Mac's ⌘T): Windows Terminal's Ctrl+Shift+T, so Ctrl+T stays Claude Code's
   // (its task list) and Codex's (its transcript). ⌥⌘T, beside the current tab: Ctrl+Alt+Shift+N (Ctrl+Alt+N alone would
   // be AltGr+N on many keyboards).
-  { id: 'newTab', group: 'Chats', title: 'New tab', combo: 'ctrl+shift+t' },
+  { id: 'newTab', group: 'Chats', title: 'New tab', combo: 'ctrl+alt+shift+t' },
   { id: 'newTabNext', group: 'Chats', title: 'New tab next to the current one', combo: 'ctrl+alt+shift+n' },
   // ⌘D's Ctrl+D is the shell's end of input (and Claude's exit): Shift is added, and ⇧⌘D takes Alt as well.
   { id: 'splitVertically', group: 'Chats', title: 'Split vertically', combo: 'ctrl+shift+d' },
@@ -42,7 +42,7 @@ const ACTIONS = [
   { id: 'closeWindow', group: 'Chats', title: 'Close the terminal window', combo: 'ctrl+shift+w' },
   // iTerm2's Undo Close (the Mac's ⇧⌘T): the terminal hidden last, still running, comes back. Ctrl+Alt+Shift+T: it was
   // Ctrl+Shift+T until that became New Tab, as in Windows Terminal.
-  { id: 'undoClose', group: 'Chats', title: 'Undo close', combo: 'ctrl+alt+shift+t' },
+  { id: 'undoClose', group: 'Chats', title: 'Undo close', combo: 'ctrl+shift+t' },
   // The Mac's tab and pane keys (iTerm2's), ⌘ as Ctrl and ⌥ as Alt. ⌃⌘ and an arrow (a divider) can't be told from ⌘ and
   // an arrow here: Ctrl+Alt+Shift and the arrow. Move to a new window and merge have no keys, as on the Mac.
   { id: 'nextTab', group: 'Tabs and panes', title: 'Next tab', combo: 'ctrl+shift+]' },

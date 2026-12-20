@@ -2584,7 +2584,12 @@ class RadarEngine {
         }
       } catch {}
       let rows = [];
-      for (const where of ["nesting_depth = 0 AND IFNULL(app_data_dir, '') != 'antigravity'", 'nesting_depth = 0']) {
+      for (const where of [
+        "nesting_depth = 0 AND IFNULL(app_data_dir, '') != 'antigravity' AND IFNULL(parent_conversation_id, '') = '' AND IFNULL(agent_name, '') = ''",
+        "nesting_depth = 0 AND IFNULL(parent_conversation_id, '') = '' AND IFNULL(agent_name, '') = ''",
+        "nesting_depth = 0 AND IFNULL(app_data_dir, '') != 'antigravity'",
+        'nesting_depth = 0',
+      ]) {
         try {
           rows = db.prepare(`SELECT conversation_id, title, preview, last_modified_time, workspace_uris FROM conversation_summaries WHERE ${where} ORDER BY last_modified_time DESC LIMIT 200`).all();
           break;

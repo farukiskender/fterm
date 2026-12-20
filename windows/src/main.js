@@ -14,6 +14,7 @@ const { execFile } = require('child_process');
 const { fileURLToPath } = require('url');
 const { createTracker } = require('./tracker');
 const { registerDbIpc } = require('./db');
+const { registerExtensionsIpc } = require('./extensions');
 
 // ---------- the release's guard ----------
 // A released app (packaged) signs its API calls only through resources\guard.node (native/guard.c), which signs nothing
@@ -330,6 +331,7 @@ const terminals = createTerminals({
     flushTermOut(id);
     const c = chats.get(id);
     if (c) {
+      rememberClosed(id, c);
       send(c.page, 'term:exit');
       acctWin.forget(id);
       // A plain terminal closes with its shell (its tab or pane, the window when it was the last); a chat's stays to show
@@ -340,6 +342,7 @@ const terminals = createTerminals({
         keptWins.add(c.win);
       } else if (!c.claude) dropPane(id);
       chats.delete(id);
+      saveOpenChats();
       if (c.frame) pushBar(c.frame);
       toDash(`terminalGone(${JSON.stringify(id)})`);
       pushWinOpen();
@@ -2615,6 +2618,20 @@ let chatCascade = 0;
 // `transparent` needs a frameless one, which can't be resized), so the whole window is 90% opaque, its text and title bar
 // too, where the Mac keeps the text solid.
 const WINDOW_OPACITY = 0.9;
+function findCsprojDir(startDir) {
+  let d = startDir;
+  for (let i = 0; i < 4 && d; i++) {
+    try {
+      const entries = fs.readdirSync(d);
+      if (entries.some((f) => f.toLowerCase().endsWith('.csproj'))) return d;
+    } catch {}
+    const parent = path.dirname(d);
+    if (!parent || parent === d) break;
+    d = parent;
+  }
+  return null;
+}
+
 function runFileInTerminal(filePath) {
   if (!filePath) return;
   const ext = path.extname(filePath).slice(1).toLowerCase();
@@ -2623,11 +2640,23 @@ function runFileInTerminal(filePath) {
   const psQ = (s) => `'${String(s).replace(/'/g, "''")}'`;
   const shQ = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
   let cmd = '';
+  let runCwd = dir;
   if (process.platform === 'win32') {
     const q = psQ(filePath);
     if (ext === 'py' || ext === 'pyw') cmd = `python ${q}`;
     else if (ext === 'js' || ext === 'mjs' || ext === 'cjs') cmd = `node ${q}`;
     else if (ext === 'ts' || ext === 'mts') cmd = `npx tsx ${q}`;
+    else if (ext === 'cs') {
+      const projDir = findCsprojDir(dir);
+      if (projDir) {
+        runCwd = projDir;
+        cmd = `dotnet run --project ${psQ(projDir)}`;
+      } else {
+        const outExe = path.join(os.tmpdir(), `fterm-cs-${path.basename(filePath, '.cs').replace(/[^a-zA-Z0-9_-]/g, '_')}.exe`);
+        const csc = path.join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+        cmd = `& ${psQ(csc)} /nologo /out:${psQ(outExe)} ${q}; if ($LASTEXITCODE -eq 0) { & ${psQ(outExe)} }`;
+      }
+    }
     else if (ext === 'ps1') cmd = `& ${q}`;
     else if (ext === 'bat' || ext === 'cmd') cmd = `& cmd /c ${q}`;
     else if (ext === 'sh') cmd = `bash ${q}`;
@@ -2640,13 +2669,18 @@ function runFileInTerminal(filePath) {
     if (ext === 'py' || ext === 'pyw') cmd = `python3 ${q}`;
     else if (ext === 'js' || ext === 'mjs' || ext === 'cjs') cmd = `node ${q}`;
     else if (ext === 'ts' || ext === 'mts') cmd = `npx tsx ${q}`;
+    else if (ext === 'cs') {
+      const projDir = findCsprojDir(dir);
+      runCwd = projDir || dir;
+      cmd = projDir ? `dotnet run --project ${shQ(projDir)}` : `dotnet script ${q}`;
+    }
     else if (ext === 'sh') cmd = `bash ${q}`;
     else if (ext === 'rb') cmd = `ruby ${q}`;
     else if (ext === 'php') cmd = `php ${q}`;
     else if (ext === 'go') cmd = `go run ${q}`;
     else cmd = q;
   }
-  openChatWindow({ cwd: dir, claudeArgs: null, title: name, runCommand: cmd });
+  openChatWindow({ cwd: runCwd, claudeArgs: null, title: name, runCommand: cmd });
 }
 
 function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!claudeArgs, sessionId, title, show = true, into = null, account = null, runCommand = null }) {
@@ -2664,6 +2698,7 @@ function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!
     pinned: { get: () => !!c.frame && c.frame.pinned, set: (v) => c.frame && (c.frame.pinned = v) },
   });
   chats.set(id, c);
+  saveOpenChats();
   // A renderer gone (it crashed, or Reload Dashboard ended one it shared): the page loads again and attaches to its
   // terminal, which ran on (term:ready).
   wc.on('render-process-gone', (_e, d) => {
@@ -3684,7 +3719,34 @@ function showFrame(f, id, keepPlace = false) {
 // Which terminals share a window, as tabs and splits: settings.json's "terminalLayout", for the sessions the host keeps
 // (terminals.restore), which come back hidden in the same windows. Only windows of more than one; not before the last
 // launch's have been read back, nor while quitting.
-let layoutRestored = false, layoutTimer = null;
+let layoutRestored = false, layoutTimer = null, openChatsTimer = null;
+function saveOpenChats() {
+  if (!layoutRestored || quitting || openChatsTimer) return;
+  openChatsTimer = setTimeout(() => !quitting && writeOpenChats(), 600);
+}
+function writeOpenChats() {
+  clearTimeout(openChatsTimer);
+  openChatsTimer = null;
+  const seen = new Set();
+  const list = [];
+  for (const [id, c] of chats) {
+    if (!c || !c.cwd) continue;
+    const dedup = c.sessionId || id;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    list.push({
+      id,
+      sessionId: c.sessionId || null,
+      cwd: c.cwd,
+      claude: !!c.claude,
+      claudeArgs: Array.isArray(c.claudeArgs) ? c.claudeArgs : null,
+      title: c.title || path.basename(c.cwd),
+      account: c.account || null,
+      visible: !!(c.win && !c.win.isDestroyed() && c.win.isVisible()),
+    });
+  }
+  settings.set('openChats', list.length ? list.slice(0, 12) : undefined);
+}
 function saveLayout() {
   if (!layoutRestored || quitting || layoutTimer) return;
   layoutTimer = setTimeout(() => !quitting && writeLayout(), 1000);
@@ -3695,9 +3757,11 @@ function writeLayout() {
   layoutTimer = null;
   const list = [...frames].filter((f) => f.views.size > 1).map((f) => ({ tabs: f.tabs, active: f.active }));
   settings.set('terminalLayout', list.length ? list : undefined);
+  writeOpenChats();
 }
 /** The sessions back from the last launch (terminals.restore), hidden, in the windows, tabs and splits they were in. */
 function restoreWindows(found, read = true) {
+  const savedOpen = settings.get('openChats');
   const byId = new Map(found.map((s) => [s.id, s]));
   const live = new Set(byId.keys());
   // The names typed for terminals that didn't come back go with them.
@@ -3724,6 +3788,28 @@ function restoreWindows(found, read = true) {
     layoutFrame(f);
   }
   for (const id of live) open(id);
+  // Restore chats/terminals from before a PC reboot when host.cs no longer has them live.
+  if (Array.isArray(savedOpen) && savedOpen.length) {
+    const restoredIds = new Set(chats.keys());
+    const restoredSids = new Set([...chats.values()].map((c) => c.sessionId).filter(Boolean));
+    const missing = savedOpen.filter((s) => s && !restoredIds.has(s.id) && !(s.sessionId && restoredSids.has(s.sessionId)));
+    missing.slice(0, 12).forEach((s, idx) => {
+      setTimeout(() => {
+        if (quitting) return;
+        if (s.sessionId) {
+          openSession(s.sessionId, false);
+        } else if (s.cwd && fs.existsSync(s.cwd)) {
+          openChatWindow({
+            cwd: s.cwd,
+            claudeArgs: Array.isArray(s.claudeArgs) ? s.claudeArgs : null,
+            title: s.title || path.basename(s.cwd),
+            account: s.account && accounts.account(s.account) ? s.account : null,
+            show: s.visible !== false,
+          });
+        }
+      }, 250 + idx * 140);
+    });
+  }
   // Not when the last launch's couldn't be read (the session host failed): the layout kept stays for the next launch.
   if (!read) return;
   layoutRestored = true;
@@ -3735,7 +3821,22 @@ function restoreWindows(found, read = true) {
 // the last one last: Undo Close shows the most recent one that still runs and is still hidden (one opened again since, or
 // ended, is passed over); a tab or pane goes back into the window it was closed from, while that one shows.
 const closedTerminals = [];
-function rememberClosed(id) {
+const closedSpecs = new Map();
+function rememberClosed(id, chatObj = null) {
+  const c = chatObj || chats.get(id);
+  if (c && c.cwd) {
+    closedSpecs.set(id, {
+      sessionId: c.sessionId || null,
+      cwd: c.cwd,
+      claudeArgs: Array.isArray(c.claudeArgs) ? c.claudeArgs : null,
+      title: c.title || path.basename(c.cwd),
+      account: c.account || null,
+    });
+    if (closedSpecs.size > 40) {
+      const oldest = closedSpecs.keys().next().value;
+      if (oldest && !closedTerminals.includes(oldest)) closedSpecs.delete(oldest);
+    }
+  }
   const at = closedTerminals.indexOf(id);
   if (at >= 0) closedTerminals.splice(at, 1);
   closedTerminals.push(id);
@@ -3745,21 +3846,34 @@ function undoClose() {
   while (closedTerminals.length) {
     const id = closedTerminals.pop();
     const c = chats.get(id);
-    if (!(c && c.win && !c.win.isDestroyed() && !c.win.isVisible() && !c.steppedAside && terminals.has(id))) continue;
-    const back = c.closedFrom, as = c.closedAs;
-    c.closedFrom = null;
-    c.closedAs = null;
-    if (back && frames.has(back) && !back.win.isDestroyed() && back.win.isVisible() && c.frame.views.size === 1) {
-      // A split pane splits off the last pane of the tab shown there (the Mac's adoptPane); a tab comes back a tab.
-      const shown = back.tabs[back.active];
-      if ((as === 'right' || as === 'down') && shown) {
-        const last = panes.ids(shown).pop();
-        takePane(id);
-        addPane(back, id, as, last);
-      } else moveTab(c.frame, 0, back, back.tabs.length, true);
-      return void showFrame(back, id);
+    if (c && c.win && !c.win.isDestroyed() && !c.win.isVisible() && !c.steppedAside && terminals.has(id)) {
+      const back = c.closedFrom, as = c.closedAs;
+      c.closedFrom = null;
+      c.closedAs = null;
+      if (back && frames.has(back) && !back.win.isDestroyed() && back.win.isVisible() && c.frame.views.size === 1) {
+        const shown = back.tabs[back.active];
+        if ((as === 'right' || as === 'down') && shown) {
+          const last = panes.ids(shown).pop();
+          takePane(id);
+          addPane(back, id, as, last);
+        } else moveTab(c.frame, 0, back, back.tabs.length, true);
+        return void showFrame(back, id);
+      }
+      return void showChat(id);
     }
-    return void showChat(id);
+    const spec = closedSpecs.get(id);
+    if (spec && (!c || !terminals.has(id))) {
+      closedSpecs.delete(id);
+      if (spec.sessionId) return void openSession(spec.sessionId, false);
+      if (spec.cwd && fs.existsSync(spec.cwd)) {
+        return void openChatWindow({
+          cwd: spec.cwd,
+          claudeArgs: spec.claudeArgs,
+          title: spec.title,
+          account: spec.account && accounts.account(spec.account) ? spec.account : null,
+        });
+      }
+    }
   }
   shell.beep();
 }
@@ -6051,6 +6165,7 @@ app.whenReady().then(() => {
   };
   ipcMain.handle('tracker:summary', (_e, days) => tracker.summary(days));
   registerDbIpc();
+  registerExtensionsIpc();
   let pinEnabled = false;
   let pinPaused = false;
   let pinRect = { x: 280, y: 44, width: 800, height: 600 };
@@ -6453,6 +6568,7 @@ app.on('before-quit', (e) => {
 function leave() {
   // A layout change of the last second is written before the windows go.
   if (layoutTimer) writeLayout();
+  else writeOpenChats();
   settings.flushSync();
   quitting = true;
   if (tracker) tracker.stop();

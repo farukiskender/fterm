@@ -101,6 +101,9 @@ window.GitView = (() => {
   const DB_ICON =
     '<svg class="np-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<ellipse cx="12" cy="5.5" rx="7" ry="2.6"/><path d="M5 5.5v13c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-13"/><path d="M5 12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6"/></svg>';
+  const EXT_ICON =
+    '<svg class="np-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="3" y="3" width="7.5" height="7.5" rx="1.2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.2"/><rect x="14.5" y="2.5" width="7" height="7" rx="1.2"/></svg>';
   const bar = document.createElement('nav');
   bar.id = 'activity';
   bar.innerHTML =
@@ -110,6 +113,7 @@ window.GitView = (() => {
     (window.Notes ? `<a class="vs-ab" tabindex="0" data-view="notes" title="Notes">${window.Notes.icon}</a>` : '') +
     `<a class="vs-ab" tabindex="0" id="nav-tracker" data-view="tracker" title="Time Tracker">${TRACKER_ICON}</a>` +
     `<a class="vs-ab" tabindex="0" id="nav-db" data-view="db" title="Database (DB Studio)">${DB_ICON}</a>` +
+    `<a class="vs-ab" tabindex="0" id="nav-ext" data-view="ext" title="Extensions (Open VSX)">${EXT_ICON}</a>` +
     // The Roadmap (roadmap.js): vote for what comes next; its badge counts the votes left.
     (window.Roadmap ? `<a class="vs-ab" data-view="roadmap" title="Roadmap: vote for what comes next">${ci('rocket')}<b class="vs-badge" hidden></b></a>` : '') +
     `<a class="vs-ab" data-view="friends" title="Friends and messages">${ci('organization')}<b class="vs-badge" hidden></b></a>` +
@@ -1298,6 +1302,7 @@ window.GitView = (() => {
       setOpen(false);
       window.Cloud?.showView(null);
       window.DbView?.setVisible?.(false);
+      window.ExtensionsView?.setVisible?.(false);
       window.uiPin?.setPaused?.(true);
       window.TrackerView?.setVisible?.(true);
       mark('tracker');
@@ -1308,13 +1313,26 @@ window.GitView = (() => {
       setOpen(false);
       window.Cloud?.showView(null);
       window.TrackerView?.setVisible?.(false);
+      window.ExtensionsView?.setVisible?.(false);
       window.uiPin?.setPaused?.(true);
       window.DbView?.setVisible?.(true);
       mark('db');
       return;
     }
+    if (v === 'ext') {
+      if (window.ExtensionsView?.isOpen?.()) return switchTo('dash');
+      setOpen(false);
+      window.Cloud?.showView(null);
+      window.TrackerView?.setVisible?.(false);
+      window.DbView?.setVisible?.(false);
+      window.uiPin?.setPaused?.(true);
+      window.ExtensionsView?.setVisible?.(true);
+      mark('ext');
+      return;
+    }
     window.TrackerView?.setVisible?.(false);
     window.DbView?.setVisible?.(false);
+    window.ExtensionsView?.setVisible?.(false);
     // Source Control's icon while it shows: its side bar goes (the editor takes the whole width) or comes back, as in
     // VS Code; opened from elsewhere, it comes with its side bar.
     if (v === 'git' && open) {

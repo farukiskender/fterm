@@ -111,6 +111,14 @@ if (full) {
       setPaused: (paused) => ipcRenderer.invoke('ui:pinPause', paused),
       onUnpinned: (fn) => typeof fn === 'function' && ipcRenderer.on('ui:unpinned', () => fn()),
     });
+
+    contextBridge.exposeInMainWorld('ext', {
+      list: () => ipcRenderer.invoke('ext:list'),
+      search: (query) => ipcRenderer.invoke('ext:search', query),
+      install: (item) => ipcRenderer.invoke('ext:install', item),
+      uninstall: (id) => ipcRenderer.invoke('ext:uninstall', id),
+      toggleBuiltin: (key, enabled) => ipcRenderer.invoke('ext:toggleBuiltin', key, enabled),
+    });
   }
 }
 

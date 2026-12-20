@@ -373,7 +373,7 @@ window.FileEditor = (() => {
   // ⇧⌘V: a Markdown file's preview and its text, each at about the same place in the file.
   function toggleMode() {
     const t = cur();
-    if (!t || !t.md || !editor) return;
+    if (!t || !(t.md || isHtmlTab(t)) || !editor) return;
     const height = () => editor.getLayoutInfo().height;
     if (t.mode === 'preview') {
       const part = previewEl.scrollHeight > previewEl.clientHeight ? previewEl.scrollTop / (previewEl.scrollHeight - previewEl.clientHeight) : 0;
@@ -590,6 +590,17 @@ window.FileEditor = (() => {
   }
 
   async function renderPreview(t, keepScroll) {
+    if (isHtmlTab(t)) {
+      const code = t.model ? t.model.getValue() : '';
+      previewEl.innerHTML = '';
+      const frame = document.createElement('iframe');
+      frame.className = 'fe-html-frame';
+      frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals');
+      frame.style.cssText = 'width:100%;height:100%;border:0;background:#fff;display:block;';
+      frame.srcdoc = code;
+      previewEl.appendChild(frame);
+      return;
+    }
     marked ||= new window.MonacoExtras.Marked({ gfm: true });
     const scroll = keepScroll ? previewEl.scrollTop : t.scroll || 0;
     const text = t.model.getValue();
@@ -668,13 +679,14 @@ window.FileEditor = (() => {
     }));
   }
 
-  const RUNNABLE = new Set(['html', 'htm', 'svg', 'py', 'pyw', 'js', 'mjs', 'cjs', 'ts', 'mts', 'ps1', 'bat', 'cmd', 'sh', 'rb', 'php', 'go']);
+  const RUNNABLE = new Set(['html', 'htm', 'svg', 'py', 'pyw', 'cs', 'js', 'mjs', 'cjs', 'ts', 'mts', 'ps1', 'bat', 'cmd', 'sh', 'rb', 'php', 'go']);
   const BROWSER_RUN = new Set(['html', 'htm', 'svg']);
   const extOf = (p) => {
     const b = String(p || '').split(/[\\/]/).pop() || '';
     const i = b.lastIndexOf('.');
     return i > 0 ? b.slice(i + 1).toLowerCase() : '';
   };
+  const isHtmlTab = (t) => !!t && !!t.path && BROWSER_RUN.has(extOf(t.path));
 
   // The toolbar's buttons: { act, icon (a codicon), title, label }.
   function actions(id) {
@@ -688,8 +700,13 @@ window.FileEditor = (() => {
           act: 'run',
           icon: 'play',
           title: BROWSER_RUN.has(ext) ? 'Open in Browser (F5)' : 'Run in Terminal (F5)',
-          label: BROWSER_RUN.has(ext) ? 'Preview' : 'Run',
+          label: BROWSER_RUN.has(ext) ? 'Browser' : 'Run',
         });
+      }
+      if (BROWSER_RUN.has(ext)) {
+        out.push(t.mode === 'preview'
+          ? { act: 'mode', icon: 'edit', title: `Edit HTML (${KEY.preview})`, label: 'Code' }
+          : { act: 'mode', icon: 'open-preview', title: `Live Preview inside fterm (${KEY.preview})`, label: 'Live Preview' });
       }
     }
     if (t.md) {
@@ -780,6 +797,13 @@ window.FileEditor = (() => {
     crumbs,
     status,
     focus,
+    applySettings: (opts) => {
+      if (!editor || !opts) return;
+      const upd = {};
+      if (typeof opts.wordWrap === 'boolean') upd.wordWrap = opts.wordWrap ? 'on' : 'off';
+      if (typeof opts.minimap === 'boolean') upd.minimap = { enabled: opts.minimap };
+      if (Object.keys(upd).length) editor.updateOptions(upd);
+    },
     // The app quits: every file saved, the new ones kept for the next launch.
     flush: () => (keepNew(true), saveAll().then(() => true)),
     onChange: (fn) => (listener = fn),
