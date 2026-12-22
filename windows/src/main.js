@@ -452,6 +452,11 @@ const engine = createEngine({
   isAppPid: (pid) => (terminals.list().find((t) => t.pid === pid) || {}).id || false,
   // The name typed for a chat in the list: the session cards, the MCP list and the rest show it too (the Mac's ChatNames).
   nameOf: (id) => chatlist.title(id),
+  // Known sessionId & title of an fterm tab before the child AI process logs its first message.
+  chatMeta: (tabId) => {
+    const c = chats.get(tabId);
+    return c ? { sessionId: c.sessionId || null, title: c.title || '' } : null;
+  },
   // Never spawn external CLI usage probes (agy/codex) while user is in another app or fullscreen game.
   shouldRefreshUsage: () => !!(dash && !dash.isDestroyed() && dash.isFocused()) || !!focusedFrame(),
   // An AI session left "busy": the notes it was working in let it go (notesai.js; the Mac's NotesTools.sessionIdle).
@@ -2352,11 +2357,11 @@ function stepAside(open) {
 
 function chatInfo(id, c) {
   const s = engine.live().find((x) => !x.ai && (x.tab === id || (c.sessionId && x.sessionId === c.sessionId)));
-  // A chat with no live Claude after its first seconds is a terminal: Claude exited, or never started (not installed).
-  const starting = c.claude && Date.now() - c.startedAt < 15_000;
-  const status = !terminals.has(id) ? 'ended' : s ? s.status : starting ? 'busy' : 'terminal';
   // Another AI tool running in it (Codex, Antigravity…): the page leaves it the keys it needs (terminal.js).
   const tool = engine.live().find((x) => x.ai && x.tab === id);
+  // A chat with no live Claude/AI after its first seconds is a terminal: AI exited, or never started.
+  const starting = c.claude && Date.now() - c.startedAt < 15_000;
+  const status = !terminals.has(id) ? 'ended' : s ? s.status : tool ? tool.status : starting ? 'busy' : 'terminal';
   // The conversation's title (as renamed in the chats list, else the one the AI gave it), else the session's name, never
   // the first 8 characters of its id the engine falls back on, as the Mac's realTitle; else what the window was opened
   // as (a plain terminal: its folder).

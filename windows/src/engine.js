@@ -637,7 +637,7 @@ function agyConversation(db, cwd, root, since = 0, cmd = '', claimed = new Set()
   const cols = 'conversation_id, title, status, workspace_uris, last_modified_time';
   const explicitMatch = /(?:--conversation|-r|--resume)(?:=|\s+)["']?([0-9a-fA-F-]{36})["']?/i.exec(cmd || '');
   const explicitId = explicitMatch ? explicitMatch[1] : stickyId;
-  if (explicitId && !claimed.has(explicitId)) {
+  if (explicitId) {
     try {
       const r = db.prepare(`SELECT ${cols} FROM conversation_summaries WHERE conversation_id = ?`).get(explicitId);
       if (r) return r;
@@ -681,7 +681,12 @@ function agyConversation(db, cwd, root, since = 0, cmd = '', claimed = new Set()
   };
   let rows = [];
   // Older CLIs' lists have no app_data_dir.
-  for (const where of ["nesting_depth = 0 AND IFNULL(app_data_dir, '') != 'antigravity'", 'nesting_depth = 0']) {
+  for (const where of [
+    "nesting_depth = 0 AND IFNULL(app_data_dir, '') != 'antigravity' AND IFNULL(parent_conversation_id, '') = '' AND IFNULL(agent_name, '') = ''",
+    "nesting_depth = 0 AND IFNULL(parent_conversation_id, '') = '' AND IFNULL(agent_name, '') = ''",
+    "nesting_depth = 0 AND IFNULL(app_data_dir, '') != 'antigravity'",
+    'nesting_depth = 0',
+  ]) {
     try {
       rows = db.prepare(`SELECT ${cols} FROM conversation_summaries WHERE ${where} ORDER BY last_modified_time DESC LIMIT 40`).all();
       break;
@@ -1733,6 +1738,7 @@ class RadarEngine {
     // The name typed for a chat in the list (chatlist.js), by its id or the conversation's (`alt`), else null: what the engine
     // hands out carries it in place of the AI's title, as the Mac's ChatNames.resolve, so every screen shows the same name.
     this.nameOf = typeof opts.nameOf === 'function' ? opts.nameOf : null;
+    this.chatMeta = typeof opts.chatMeta === 'function' ? opts.chatMeta : null;
     this.shouldRefreshUsage = typeof opts.shouldRefreshUsage === 'function' ? opts.shouldRefreshUsage : null;
     this.agyUsageAt = 0;
     this.codexUsageAt = 0;
@@ -4075,10 +4081,12 @@ class RadarEngine {
         if (other.convId) claimed.add(other.convId);
         if (other.cwd && sameDir(other.cwd, cwd)) sharedFolder = true;
       }
-      let stickyId = sharedFolder && O.turnOpen === true && O.convId && !claimed.has(O.convId) ? O.convId : null;
-      // The conversation its CLI's log says it sent the user's message to.
+      let stickyId = O.convId && !claimed.has(O.convId) ? O.convId : null;
+      const tabMeta = O.hostTab && this.chatMeta ? this.chatMeta(O.hostTab) : null;
+      if (tabMeta && tabMeta.sessionId && !claimed.has(tabMeta.sessionId)) stickyId = tabMeta.sessionId;
+      // The conversation its CLI's log says it resumed, streamed, or sent the user's message to (exact PID match).
       const logged = this.agyTurns.get(O.id);
-      if (logged && logged.conversation && !claimed.has(logged.conversation)) stickyId = logged.conversation;
+      if (logged && logged.conversation) stickyId = logged.conversation;
       const row = agyConversation(db, cwd, root, O.firstTs - 2000, O.cmd || '', claimed, stickyId);
       if (!row) {
         // Nothing sent from this folder yet: the user's turn (its screen redrawing is no work, as its CPU said).
@@ -4250,13 +4258,15 @@ class RadarEngine {
     c.offset = from + end + 1;
     let turn = this.agyTurns.get(O.id) || { working: null, since: 0, conversation: null };
     const mark = () => (c.pending ? `${c.pending.step}:${c.pending.tool}` : '');
-    const was = mark(), wasTurn = turn.working;
+    const was = mark(), wasTurn = turn.working, wasConv = turn.conversation;
     for (const raw of buf.subarray(0, end).toString('utf8').split('\n')) {
       const line = raw.replace(/\r$/, '');
       const at = glogTime(line) ?? Date.now();
       let m;
       if ((m = /Sending user message to conversation ([^\s(]+)/.exec(line))) {
         turn = { working: true, since: at, conversation: m[1] };
+      } else if ((m = /(?:Streaming conversation|Starting conversation update stream for|Full redraw completed \(RerenderAll\) for conversation) ([0-9a-fA-F-]{36})/.exec(line))) {
+        if (turn.conversation !== m[1]) turn = { working: turn.working, since: turn.since || at, conversation: m[1] };
       } else if (line.includes('[Sonar] Resolved active tags') && turn.working !== true) {
         turn = { working: true, since: at, conversation: turn.conversation };
       } else if ((m = /Surfacing tool confirmation: "([^"]*)"(?:.*? at step (\d+))?/.exec(line))) {
@@ -4275,7 +4285,7 @@ class RadarEngine {
       }
     }
     this.agyTurns.set(O.id, turn);
-    if (was !== mark() || wasTurn !== turn.working) this.stateDirty = true;
+    if (was !== mark() || wasTurn !== turn.working || wasConv !== turn.conversation) this.stateDirty = true;
     // Queued input goes out a moment after a turn ends: an idle that short is no turn of the user's. Look again then.
     if (turn.working === false && Date.now() - turn.since < 700 && !this.agyAgainTimer) {
       this.agyAgainTimer = setTimeout(() => {
@@ -5158,10 +5168,11 @@ class RadarEngine {
       if (S.isLoop || subs.some((a) => a.loop)) flags.push('loop?');
       if (status === 'busy' && pending.some((p) => now - p.t > 3 * MIN)) flags.push('slow tool');
       if (S.ctxMax > 0 && S.ctx / S.ctxMax > 0.8) flags.push('ctx 80%+');
+      const tabTitle = S.hostTab && this.chatMeta ? this.chatMeta(S.hostTab)?.title : '';
       const item = {
         id: S.id, name: this.displayName(S),
         tool: 'Claude Code',
-        title: this.named(S.id, null, S.title), lastPrompt: S.lastPrompt, cwd: cwdLabel(S.cwd), branch: S.branch,
+        title: this.named(S.id, null, S.title || tabTitle), lastPrompt: S.lastPrompt, cwd: cwdLabel(S.cwd), branch: S.branch,
         model: shortModel(S.model), effort: S.effort, status, live: S.live,
         statusSince: S.live ? S.statusSince : S.endedAt > 0 ? S.endedAt : S.lastTs,
         cpu: S.cpu, mem: S.mem, kind: S.kind, entry: S.entry,
@@ -5194,8 +5205,10 @@ class RadarEngine {
       const k0 = Math.floor(now / 20_000), spark = [];
       for (let k = k0 - 29; k <= k0; k++) spark.push(O.spark.get(k) || 0);
       const flags = O.ctxMax > 0 && O.ctx / O.ctxMax > 0.8 ? ['ctx 80%+'] : [];
+      const tabMeta = O.hostTab && this.chatMeta ? this.chatMeta(O.hostTab) : null;
+      const convId = otherConv(O) || (tabMeta && tabMeta.sessionId) || null;
       list.push({
-        id: O.id, name: O.tool, title: this.named(O.id, otherConv(O), O.title || baseName(O.cwd)), lastPrompt: O.prompt || '', cwd: cwdLabel(O.cwd), branch: '',
+        id: O.id, name: O.tool, title: this.named(O.id, convId, O.title || (tabMeta && tabMeta.title) || baseName(O.cwd)), lastPrompt: O.prompt || '', cwd: cwdLabel(O.cwd), branch: '',
         tool: O.tool,
         model: O.model || O.tool, effort: O.effort || '', status, live, statusSince: live ? O.statusSince : O.endedAt,
         cpu: O.cpu, mem: O.mem || 0, kind: '', entry: '', firstTs: O.firstTs, lastTs: O.lastTs, ctx: O.ctx || 0, ctxMax: O.ctxMax || 0, turnMs: 0,
