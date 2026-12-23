@@ -96,6 +96,20 @@ window.Settings = (() => {
         : '');
 
     const chats =
+      (window.agentPrefs
+        ? group('agent preferences',
+            row('default agent on + new terminal', 'automatically runs this command when opening a new terminal via +',
+              '<select class="st-agent-sel" style="min-width:170px;padding:4px 8px;border-radius:4px;border:1px solid var(--line);background:rgba(var(--bg-rgb),0.75);color:var(--hi);font:inherit">' +
+              '<option value="none">None (Plain Shell)</option>' +
+              '<option value="agy">Antigravity (agy)</option>' +
+              '<option value="claude">Claude Code (claude)</option>' +
+              '<option value="codex">Codex (codex)</option>' +
+              '<option value="cursor-agent">Cursor Agent (cursor-agent)</option>' +
+              '<option value="custom">Custom Script</option>' +
+              '</select>') +
+            row('custom startup script', 'runs when "Custom Script" is selected above (or any custom CLI command)',
+              '<input type="text" class="st-agent-script" placeholder="e.g. agy --dangerously-skip-permissions" spellcheck="false" autocomplete="off" style="width:230px;padding:4px 8px;border-radius:4px;border:1px solid var(--line);background:rgba(var(--bg-rgb),0.75);color:var(--hi);font:inherit">'))
+        : '') +
       (window.__sound
         ? group('sound', row('play a sound when a chat needs you', "a short ping · the top bar's sound button does the same", sw('st-sound', 'Play a sound when a chat needs you', !!window.__sound.on())))
         : '') +
@@ -334,6 +348,33 @@ window.Settings = (() => {
       window.__sound.set(!window.__sound.on());
       paintSound();
     };
+    const agSel = page.querySelector('.st-agent-sel');
+    const agScript = page.querySelector('.st-agent-script');
+    if (agSel && agScript && window.agentPrefs) {
+      let saveAgTimer = 0;
+      const syncScriptState = () => {
+        const custom = agSel.value === 'custom';
+        agScript.style.opacity = custom ? '1' : '0.6';
+      };
+      const saveAgentPrefs = () => {
+        window.agentPrefs.set({ agent: agSel.value, script: agScript.value }).catch(() => {});
+      };
+      window.agentPrefs.get().then((p) => {
+        if (!p) return;
+        agSel.value = p.agent || 'none';
+        agScript.value = p.script || '';
+        syncScriptState();
+      }).catch(() => {});
+      agSel.onchange = () => {
+        syncScriptState();
+        saveAgentPrefs();
+      };
+      agScript.oninput = () => {
+        clearTimeout(saveAgTimer);
+        saveAgTimer = setTimeout(saveAgentPrefs, 250);
+      };
+      agScript.onchange = saveAgentPrefs;
+    }
     const th = page.querySelector('.st-theme');
     if (th) th.onclick = () => {
       window.Cloud?.close();

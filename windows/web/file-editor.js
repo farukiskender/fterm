@@ -56,9 +56,13 @@ window.FileEditor = (() => {
   host.innerHTML = '<div class="fe-banner" hidden></div><div class="fe-view"><div class="fe-code"></div><div class="fe-preview" tabindex="-1" hidden></div></div>';
   const bannerEl = host.querySelector('.fe-banner'), codeEl = host.querySelector('.fe-code'), previewEl = host.querySelector('.fe-preview');
 
-  let listener = null;
-  // Tells git.js: the tabs changed (`tabs`), or only what the status bar shows.
-  const notify = (tabs = false) => listener && listener(tabs);
+  const listeners = [];
+  // Tells git.js / vsc.js: the tabs changed (`tabs`), or only what the status bar shows.
+  const notify = (tabs = false) => {
+    for (const fn of listeners) {
+      try { fn(tabs); } catch {}
+    }
+  };
 
   // ---------- Monaco, loaded with the first file ----------
   const script = (src) =>
@@ -806,6 +810,6 @@ window.FileEditor = (() => {
     },
     // The app quits: every file saved, the new ones kept for the next launch.
     flush: () => (keepNew(true), saveAll().then(() => true)),
-    onChange: (fn) => (listener = fn),
+    onChange: (fn) => { if (typeof fn === 'function' && !listeners.includes(fn)) listeners.push(fn); },
   };
 })();

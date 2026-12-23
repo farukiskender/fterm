@@ -15,6 +15,7 @@ const { fileURLToPath } = require('url');
 const { createTracker } = require('./tracker');
 const { registerDbIpc } = require('./db');
 const { registerExtensionsIpc } = require('./extensions');
+const { registerVscIpc } = require('./vsc');
 
 // ---------- the release's guard ----------
 // A released app (packaged) signs its API calls only through resources\guard.node (native/guard.c), which signs nothing
@@ -1766,7 +1767,7 @@ async function openFolder() {
   if (!d || !fs.existsSync(d)) return null;
   chatlist.pin(d);
   pushChats(true);
-  openChatWindow({ cwd: d, claudeArgs: null, title: path.basename(d) || d });
+  openChatWindow({ cwd: d, claudeArgs: null, title: path.basename(d) || d, runCommand: defaultAgentCommand() });
   return d;
 }
 
@@ -1802,7 +1803,7 @@ function handleChats(msg) {
         const key = d.toLowerCase();
         if (now - (lastNewTermAt.get(key) || 0) < 500) return true;
         lastNewTermAt.set(key, now);
-        openChatWindow({ cwd: d, claudeArgs: null, title: path.basename(d) });
+        openChatWindow({ cwd: d, claudeArgs: null, title: path.basename(d), runCommand: defaultAgentCommand() });
       }
       return true;
     }
@@ -2623,6 +2624,16 @@ let chatCascade = 0;
 // `transparent` needs a frameless one, which can't be resized), so the whole window is 90% opaque, its text and title bar
 // too, where the Mac keeps the text solid.
 const WINDOW_OPACITY = 0.9;
+function defaultAgentCommand() {
+  const agent = String(settings.get('defaultAgent') || 'none');
+  if (agent === 'agy' || agent === 'claude' || agent === 'codex' || agent === 'cursor-agent') return agent;
+  if (agent === 'custom') {
+    const script = String(settings.get('defaultAgentScript') || '').trim();
+    return script || null;
+  }
+  return null;
+}
+
 function findCsprojDir(startDir) {
   let d = startDir;
   for (let i = 0; i < 4 && d; i++) {
@@ -3195,13 +3206,13 @@ function renamePane(id, name) {
 function newTab(next = false, f = focusedFrame()) {
   if (!f) return void showOverlay('Overlay.newTerminal()');
   const cwd = paneCwd(f);
-  openChatWindow({ cwd, claudeArgs: null, title: path.basename(cwd) || cwd, into: { frame: f, how: next ? 'next' : 'tab' } });
+  openChatWindow({ cwd, claudeArgs: null, title: path.basename(cwd) || cwd, into: { frame: f, how: next ? 'next' : 'tab' }, runCommand: defaultAgentCommand() });
 }
 /** Split Vertically / Horizontally: the pane in front gives half its place to a shell in its folder. */
 function splitPane(how, f = focusedFrame()) {
   if (!f) return void showOverlay('Overlay.newTerminal()');
   const cwd = paneCwd(f);
-  openChatWindow({ cwd, claudeArgs: null, title: path.basename(cwd) || cwd, into: { frame: f, how, beside: f.focus } });
+  openChatWindow({ cwd, claudeArgs: null, title: path.basename(cwd) || cwd, into: { frame: f, how, beside: f.focus }, runCommand: defaultAgentCommand() });
 }
 // The folder the pane in front is in now (its shell may have moved), else the one it opened in.
 function paneCwd(f) {
@@ -5690,7 +5701,7 @@ ipcMain.handle('atl:post', async (e, name, body) => {
           // remembers it as the next default.
           const acct = typeof body.account === 'string' && accounts.account(body.account) ? body.account : null;
           if (dir && acct) overlay.top(dir).then((top) => top && accounts.remember(acct, top), () => {});
-          if (dir) openChatWindow({ cwd: dir, claudeArgs: null, title: path.basename(dir), account: acct });
+          if (dir) openChatWindow({ cwd: dir, claudeArgs: null, title: path.basename(dir), account: acct, runCommand: defaultAgentCommand() });
           // Gone (deleted, moved elsewhere): the user is told, as the Mac's "Folder not found" does, and the shortcut stays.
           // No parent window: the dashboard may be minimized while the Ring opened over a chat.
           else dialog.showMessageBox({ type: 'warning', message: 'Folder not found', detail: `${tildify(asked)}\n\nIt was moved or deleted. Right-click its shortcut to change or remove it.`, noLink: true });
@@ -6171,6 +6182,15 @@ app.whenReady().then(() => {
   ipcMain.handle('tracker:summary', (_e, days) => tracker.summary(days));
   registerDbIpc();
   registerExtensionsIpc();
+  registerVscIpc({
+    getDash: () => dash,
+    files,
+    onOpenFile: (p, line, cwd) => showFileInEditor(p, line, null, cwd),
+    onOpenTerminal: (cwd) => {
+      const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
+      openChatWindow({ cwd: dir, claudeArgs: null, title: path.basename(dir) || dir, runCommand: defaultAgentCommand() });
+    },
+  });
   let pinEnabled = false;
   let pinPaused = false;
   let pinRect = { x: 280, y: 44, width: 800, height: 600 };
@@ -6375,6 +6395,19 @@ app.whenReady().then(() => {
     }
     pushPinVisibility();
     return { ok: true, pinPaused };
+  });
+  ipcMain.handle('ui:getAgentPrefs', () => ({
+    agent: settings.get('defaultAgent') || 'none',
+    script: settings.get('defaultAgentScript') || '',
+  }));
+  ipcMain.handle('ui:setAgentPrefs', (_e, prefs) => {
+    const p = prefs && typeof prefs === 'object' ? prefs : {};
+    const valid = new Set(['none', 'agy', 'claude', 'codex', 'cursor-agent', 'custom']);
+    const agent = valid.has(p.agent) ? p.agent : 'none';
+    const script = typeof p.script === 'string' ? p.script : '';
+    settings.set('defaultAgent', agent);
+    settings.set('defaultAgentScript', script);
+    return { ok: true, agent, script };
   });
   app.on('browser-window-created', (_e, win) => {
     win.on('show', () => {

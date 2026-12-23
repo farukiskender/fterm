@@ -112,12 +112,27 @@ if (full) {
       onUnpinned: (fn) => typeof fn === 'function' && ipcRenderer.on('ui:unpinned', () => fn()),
     });
 
+    contextBridge.exposeInMainWorld('agentPrefs', {
+      get: () => ipcRenderer.invoke('ui:getAgentPrefs'),
+      set: (prefs) => ipcRenderer.invoke('ui:setAgentPrefs', prefs),
+    });
+
     contextBridge.exposeInMainWorld('ext', {
       list: () => ipcRenderer.invoke('ext:list'),
       search: (query) => ipcRenderer.invoke('ext:search', query),
       install: (item) => ipcRenderer.invoke('ext:install', item),
       uninstall: (id) => ipcRenderer.invoke('ext:uninstall', id),
       toggleBuiltin: (key, enabled) => ipcRenderer.invoke('ext:toggleBuiltin', key, enabled),
+    });
+
+    contextBridge.exposeInMainWorld('vsc', {
+      pickFolder: () => ipcRenderer.invoke('vsc:pickFolder'),
+      listDir: (dirPath) => ipcRenderer.invoke('vsc:listDir', dirPath),
+      createFile: (dirPath, name) => ipcRenderer.invoke('vsc:createFile', dirPath, name),
+      createFolder: (dirPath, name) => ipcRenderer.invoke('vsc:createFolder', dirPath, name),
+      openFile: (filePath, line, cwd) => ipcRenderer.invoke('vsc:openFile', filePath, line, cwd),
+      openTerminal: (cwd) => ipcRenderer.invoke('vsc:openTerminal', cwd),
+      search: (rootDir, query) => ipcRenderer.invoke('vsc:search', rootDir, query),
     });
   }
 }

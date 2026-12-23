@@ -1415,6 +1415,13 @@ function renderLimits() {
   const box = $('limits');
   const list = limitsByAI();
   box.hidden = false;
+  const syncLimitsPin = (open) => {
+    if (open) {
+      window.uiPin?.setPaused?.(true);
+    } else if (!window.DbView?.isOpen?.() && !window.TrackerView?.isOpen?.() && !window.ExtensionsView?.isOpen?.() && !window.VscView?.isOpen?.() && !document.getElementById('cloudui')?.classList.contains('on')) {
+      window.uiPin?.setPaused?.(false);
+    }
+  };
   if (!box.dataset.boundClick) {
     box.dataset.boundClick = '1';
     box.addEventListener('click', (e) => {
@@ -1423,12 +1430,14 @@ function renderLimits() {
         if (limitsPopoverOpen) {
           limitsPopoverOpen = false;
           renderLimitsPopover(limitsByAI());
+          syncLimitsPin(false);
         }
         return;
       }
       window.ClaudeAcct?.close?.();
       limitsPopoverOpen = !limitsPopoverOpen;
       renderLimitsPopover(limitsByAI());
+      syncLimitsPin(limitsPopoverOpen);
     });
     document.addEventListener('click', (e) => {
       if (!limitsPopoverOpen) return;
@@ -1436,6 +1445,7 @@ function renderLimits() {
       if (pop && !pop.contains(e.target) && !box.contains(e.target)) {
         limitsPopoverOpen = false;
         pop.hidden = true;
+        syncLimitsPin(false);
       }
     });
     document.addEventListener('keydown', (e) => {
@@ -1443,6 +1453,7 @@ function renderLimits() {
         limitsPopoverOpen = false;
         const pop = $('limits-popover');
         if (pop) pop.hidden = true;
+        syncLimitsPin(false);
       }
     });
   }
