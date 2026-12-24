@@ -1257,6 +1257,9 @@ const pushCloud = () => toDash(`cloud(${JSON.stringify(cloudState())})`);
 // hears only when power save comes on or goes off: it sets its quality anew each time.
 let mapSaves = null;
 function pushPower(force = false) {
+  const m = power.mode ? power.mode() : (power.on() ? 'ps' : 'normal');
+  global.__ftermPowerMode = m;
+  global.__ftermPowerSave = m !== 'normal';
   if (force || mapSaves !== power.on()) {
     mapSaves = power.on();
     toDash(`power(${mapSaves})`);
@@ -2196,7 +2199,7 @@ function handleRadar(msg) {
       return mascot.updateWebPanels(msg.panels, msg.nav), true;
     // Power save: the switch on the map, and Settings' "on by itself at low battery".
     case 'powerSave':
-      return power.choose(msg.on === true), true;
+      return power.choose(msg.mode || (msg.on === true ? 'ps' : 'normal')), true;
     case 'powerSaveAuto':
       return power.setAuto(msg.on === true), true;
     // Settings · DISCORD: what you're doing on your Discord profile, the project's name and today's active time in it.
@@ -6457,8 +6460,11 @@ app.whenReady().then(() => {
   setInterval(() => {
     const dashVisible = !!(dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized());
     const idleSec = powerMonitor.getSystemIdleTime();
-    global.__ftermSlowPoll = !dashVisible || powerMonitor.isOnBatteryPower() || idleSec > 120;
-    if (dashVisible) {
+    const pm = power.mode ? power.mode() : (power.on() ? 'ps' : 'normal');
+    global.__ftermPowerMode = pm;
+    global.__ftermPowerSave = pm !== 'normal';
+    global.__ftermSlowPoll = !dashVisible || pm !== 'normal' || powerMonitor.isOnBatteryPower() || idleSec > 120;
+    if (dashVisible && !(pm === 'ups' && idleSec > 30) && !(pm === 'ps' && idleSec > 60)) {
       toDash(`idle(${idleSec.toFixed(1)})`);
       pushTerminals();
       pushWinOpen();

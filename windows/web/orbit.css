@@ -77,6 +77,9 @@
 #pwr .pwr-sw i, #strm .pwr-sw i, #party .pwr-sw i { position: absolute; left: 1px; top: 1px; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); transition: transform 0.18s, background 0.18s; }
 #pwr.on .pwr-sw, #strm.on .pwr-sw { border-color: var(--green); }
 #pwr.on .pwr-sw i, #strm.on .pwr-sw i { background: var(--green); box-shadow: 0 0 5px rgba(var(--green-rgb), 0.7); transform: translateX(9px); }
+#pwr.ups { color: var(--amber); }
+#pwr.ups .pwr-sw { border-color: var(--amber); }
+#pwr.ups .pwr-sw i { background: var(--amber); box-shadow: none; transform: translateX(9px); }
 #party.on .pwr-sw { border-color: var(--magenta); }
 #party.on .pwr-sw i { background: var(--magenta); box-shadow: 0 0 6px var(--magenta); transform: translateX(9px); }
 #strm.on, #party.on { color: var(--txt); }

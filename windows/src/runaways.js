@@ -492,7 +492,9 @@ function createRunaways({ onChange, onRead, onPower, onDone }) {
     let idleTick = 0;
     timer = setInterval(() => {
       if (inFlight) return;
-      if (global.__ftermSlowPoll && (++idleTick % 4) !== 0) return;
+      const m = global.__ftermPowerMode || (global.__ftermPowerSave ? 'ps' : 'normal');
+      const step = m === 'ups' ? 12 : (m === 'ps' ? 3 : (global.__ftermSlowPoll ? 4 : 1));
+      if (step > 1 && (++idleTick % step) !== 0) return;
       ask();
     }, EVERY);
     ask();

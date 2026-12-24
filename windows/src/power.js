@@ -21,55 +21,55 @@ const SAVER = Number(os.release().split('.')[2]) >= 26100 ? 'Energy Saver' : 'Ba
 // - onBattery(): is the PC running on its battery now
 // - onChange(): anything the page shows changed (the battery's charge too)
 function createPowerSaver({ settings, onBattery = () => false, onChange = () => {} }) {
-  // The map's switch, kept.
-  let chosen = settings.get('powerSave') === true;
-  // Settings' "on by itself at low battery".
+  // 3-mode power state: 'normal' | 'ps' (Power Save) | 'ups' (Ultra Power Save)
+  const validMode = (v) => (v === 'normal' || v === 'ps' || v === 'ups' ? v : null);
+  let chosen = validMode(settings.get('powerMode')) || (settings.get('powerSave') === true ? 'ps' : 'normal');
   let auto = settings.get('powerSaveAuto') !== false;
-  // On by itself now; turned off by hand while it was (off until the battery is no longer low).
-  let automatic = false;
+  let automatic = 'normal';
   let dismissed = false;
-  // The battery's charge (%) while the PC runs on it, and whether the saver is on: the latest reading.
   let charge = null;
   let saver = false;
   let battery = null;
   let lowPower = false;
   let sent = '';
 
-  const on = () => chosen || automatic;
+  const RANK = { normal: 0, ps: 1, ups: 2 };
+  const mode = () => (RANK[chosen] >= RANK[automatic] ? chosen : automatic);
+  const on = () => mode() !== 'normal';
+  const isUltra = () => mode() === 'ups';
 
-  // The map's switch.
   function choose(value) {
-    chosen = !!value;
-    settings.set('powerSave', chosen);
-    if (!chosen && automatic) {
-      automatic = false;
+    const next = validMode(value) || (value === true ? 'ps' : 'normal');
+    chosen = next;
+    settings.set('powerMode', chosen);
+    settings.set('powerSave', chosen !== 'normal');
+    if (next === 'normal' && automatic !== 'normal') {
+      automatic = 'normal';
       dismissed = true;
     }
     changed();
   }
 
-  // Settings: on by itself at low battery, or never.
   function setAuto(value) {
     auto = !!value;
     settings.set('powerSaveAuto', auto);
     update();
   }
 
-  // A reading of the system: the battery's charge (%, null without a battery) and whether the saver is on.
   function read(r) {
     charge = Number.isInteger(r && r.charge) && r.charge >= 0 && r.charge <= 100 ? r.charge : null;
     saver = !!(r && r.saver);
     update();
   }
 
-  // The PC went on battery or back on the adapter, or a reading came: on by itself, or not.
   function update() {
     const bat = onBattery();
     battery = bat ? charge : null;
     lowPower = saver;
-    const low = bat || lowPower || (battery !== null && battery < THRESHOLD);
-    if (!low) dismissed = false;
-    automatic = auto && low && !dismissed;
+    const critical = battery !== null && battery < THRESHOLD;
+    const want = critical ? 'ups' : (bat || lowPower ? 'ps' : 'normal');
+    if (want === 'normal') dismissed = false;
+    automatic = auto && !dismissed ? want : 'normal';
     changed();
   }
 
@@ -84,12 +84,12 @@ function createPowerSaver({ settings, onBattery = () => false, onChange = () => 
     }
   }
 
-  // For the page: the map's switch and Settings' row (app.js setPowerSave), as the Mac's, with what the saver is called.
   function json() {
-    return JSON.stringify({ auto, automatic, battery, chosen, lowPower, on: on(), saver: SAVER, threshold: THRESHOLD });
+    const m = mode();
+    return JSON.stringify({ auto, automatic: automatic !== 'normal', automaticMode: automatic, battery, chosen, lowPower, mode: m, on: m !== 'normal', ultra: m === 'ups', saver: SAVER, threshold: THRESHOLD });
   }
 
-  return { on, choose, setAuto, read, update, json };
+  return { mode, on, isUltra, choose, setAuto, read, update, json };
 }
 
 module.exports = { createPowerSaver };

@@ -2049,7 +2049,11 @@ class RadarEngine {
     for (const k of ['registry', 'recent', 'scan']) this.lastRun[k] = Date.now();
     // The watches deliver transcript and registry changes as they happen; these timers are only safety nets, and the
     // way changes arrive where a watch couldn't start or broke (then at the old server's pace).
+    let psTick = 0;
     this.every(1, () => {
+      const m = global.__ftermPowerMode || (global.__ftermPowerSave ? 'ps' : 'normal');
+      const step = m === 'ups' ? 5 : (m === 'ps' ? 2 : 1);
+      if (step > 1 && (++psTick % step) !== 0) return;
       const w = this.watchers;
       if (this.due('registry', w.registry ? 5000 : 1000)) this.pollRegistry();
       if (this.due('recent', w.projects ? 10_000 : 2000)) this.pumpRecent();
@@ -2057,7 +2061,11 @@ class RadarEngine {
       this.pollOthers();
       this.publishState();
     });
+    let procTick = 0;
     this.every(3, () => {
+      const m = global.__ftermPowerMode || (global.__ftermPowerSave ? 'ps' : 'normal');
+      const step = m === 'ups' ? 5 : (m === 'ps' ? 2 : 1);
+      if (step > 1 && (++procTick % step) !== 0) return;
       if (this.sessions.size > 0 || this.checking.size > 0) this.pollProcesses();
     });
     this.every(60, () => {
@@ -2065,7 +2073,11 @@ class RadarEngine {
       this.startWatch();
     });
     this.every(300, () => this.scanHistory(false));
+    let usageTick = 0;
     this.every(60, () => {
+      const m = global.__ftermPowerMode || (global.__ftermPowerSave ? 'ps' : 'normal');
+      const step = m === 'ups' ? 5 : (m === 'ps' ? 2 : 1);
+      if (step > 1 && (++usageTick % step) !== 0) return;
       this.refreshCodexUsage();
       this.refreshAgyUsage();
       this.refreshCursorUsage();

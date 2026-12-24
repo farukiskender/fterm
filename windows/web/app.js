@@ -770,11 +770,18 @@ function setVisibility(visible, focused, covered) {
 // until the app says.
 const saverName = (s) => s.saver || 'Low Power Mode';
 function setPowerSave(s) {
+  const mode = s?.mode || (s?.on ? 'ps' : 'normal');
   window.__powerSave = s;
+  document.documentElement.classList.toggle('power-save', mode !== 'normal');
+  document.documentElement.classList.toggle('power-ultra', mode === 'ups');
   const b = $('pwr');
   b.hidden = false;
-  b.classList.toggle('on', s.on);
-  b.setAttribute('aria-checked', String(s.on));
+  b.dataset.mode = mode;
+  b.classList.toggle('on', mode !== 'normal');
+  b.classList.toggle('ups', mode === 'ups');
+  b.setAttribute('aria-checked', String(mode !== 'normal'));
+  const lbl = b.querySelector('span');
+  if (lbl) lbl.textContent = mode === 'ups' ? 'ups' : (mode === 'ps' ? 'ps' : 'power');
   setText(b.querySelector('em'), s.automatic ? (s.lowPower ? `auto · ${saverName(s).toLowerCase()}` : `auto · ${s.battery}%`) : '');
   if ($('pwr-tip').classList.contains('show')) powerTip();
   window.Cloud?.renderPower?.();
@@ -783,22 +790,27 @@ function setPowerSave(s) {
 function powerTip() {
   const s = window.__powerSave, Q = window.Orbit?.quality;
   if (!s || !Q) return;
+  const mode = s.mode || (s.on ? 'ps' : 'normal');
+  const next = mode === 'normal' ? 'ps' : (mode === 'ps' ? 'ups' : 'normal');
   const full = Math.min(Q.front.dpr, devicePixelRatio || 1), saved = Math.min(Q.saver.dpr, full);
-  const row = (what, off, on) => `<div class="r"><span>${what}</span>${off} → <b>${on}</b></div>`;
+  const row = (what, val) => `<div class="r"><span>${what}</span><b>${val}</b></div>`;
   const why = s.automatic ? (s.lowPower ? `on by itself · ${saverName(s)}` : `on by itself · battery ${s.battery}%`) : '';
   setHTML(
     $('pwr-tip'),
-    `<div class="h">power save · ${s.on ? 'on' : 'off'}${why ? ` <i>${why}</i>` : ''}</div>` +
-      '<div class="d">on, the map in front draws:</div>' +
-      row('frame rate', `${Q.front.fps} fps`, `${Q.saver.fps} fps`) +
-      (saved < full ? row('resolution', `${full}×`, `${saved}× · ${Math.round(100 * (1 - (saved / full) ** 2))}% fewer pixels`) : '') +
-      row('camera tour', 'when you\'re away', 'never') +
-      `<div class="d gap">the same either way: ${Q.behind.fps} fps at ${Q.behind.dpr}× behind another window, ${Q.front.fps} fps while you drag or the camera flies, nothing drawn while the dashboard is hidden</div>` +
-      `<div class="d">${s.auto ? `on by itself below ${s.threshold}% on battery and in ${saverName(s)}` : 'never on by itself'} · Settings · General</div>` +
-      `<div class="d">click to turn it ${s.on ? 'off' : 'on'}</div>`,
+    `<div class="h">power · ${mode.toUpperCase()}${why ? ` <i>${why}</i>` : ''}</div>` +
+      '<div class="d">3 modes (click to cycle):</div>' +
+      row('NORMAL', `${Q.front.fps} fps · full blur & polling`) +
+      row('PS (Power Save)', `${Q.saver.fps} fps · ${saved}× · 2× slower polling`) +
+      row('UPS (Ultra)', 'orbit paused · no blur/anim · 5× slower') +
+      `<div class="d gap">${s.auto ? `auto PS on battery, auto UPS below ${s.threshold}%` : 'never on by itself'} · Settings · General</div>` +
+      `<div class="d">click to switch to <b>${next.toUpperCase()}</b></div>`,
   );
 }
-$('pwr').addEventListener('click', () => native({ type: 'powerSave', on: !window.__powerSave?.on }));
+$('pwr').addEventListener('click', () => {
+  const cur = window.__powerSave?.mode || (window.__powerSave?.on ? 'ps' : 'normal');
+  const next = cur === 'normal' ? 'ps' : (cur === 'ps' ? 'ups' : 'normal');
+  native({ type: 'powerSave', mode: next, on: next !== 'normal' });
+});
 for (const [ev, show] of [['mouseenter', true], ['focus', true], ['mouseleave', false], ['blur', false]]) {
   $('pwr').addEventListener(ev, () => {
     if (show) powerTip();

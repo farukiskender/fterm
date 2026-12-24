@@ -533,10 +533,38 @@ body::after {
 /* The app pauses every animation while the dashboard can't be seen (covered, minimized, hidden). */
 html.paused *, html.paused *::before, html.paused *::after,
 html.covered #chats *, html.covered #mapwrap *, html.covered #right *, html.covered #bottom *, html.covered #ticker * { animation-play-state: paused !important; }
+html.paused .enter, html.covered .enter, html.power-ultra .enter { animation: none !important; opacity: 1 !important; transform: none !important; }
 /* Behind a chat window (or another app) the dashboard is in the corner of your eye: its decorations rest, as the map draws
    less (orbit QUALITY). The signals go on: a session running or waiting, an alarm, a station live. */
 html.behind #marquee, html.behind .panel > header::after,
 html.behind #activity .vs-ab.vs-ab-foot::before { animation-play-state: paused !important; }
+/* Power Save (PS): pause decorative loops, drop Orbit FPS/DPR */
+html.power-save #marquee,
+html.power-save .panel > header::after,
+html.power-save #activity .vs-ab.vs-ab-foot::before,
+html.power-save .sq.run,
+html.power-save .ln .st.run { animation-play-state: paused !important; }
+/* Ultra Power Save (UPS): kill GPU backdrop-filter blurs, all CSS animations, and pause Orbit canvas */
+html.power-ultra *, html.power-ultra *::before, html.power-ultra *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  animation-play-state: paused !important;
+}
+html.power-ultra #space { opacity: 0.06; pointer-events: none; }
+html.power-ultra #mapwrap::after {
+  content: "UPS · orbit paused";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: 600 12px/1 var(--font);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--dim);
+  pointer-events: none;
+  z-index: 1;
+}
 
 /* A panel's right-click menu (app.js panelMenu): clear what it shows, show it again, hide the panel. */
 .pn-ctx { position: fixed; z-index: 80; display: flex; flex-direction: column; min-width: 190px; padding: 5px; border: 1px solid var(--line); border-radius: 7px; background: rgba(var(--surface-rgb), 0.92); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6), 0 0 18px rgba(var(--accent-rgb), 0.2); }

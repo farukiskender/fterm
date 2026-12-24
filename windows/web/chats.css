@@ -245,6 +245,12 @@ html.chats-closed #chats .sl-fb.arrive .fb-shut { animation: sl-fb-in .6s cubic-
 @keyframes sl-chev { from { transform: none; } }
 /* A chat goes live: its card arrives on top, one warm light crossing it */
 #chats .sl-live .card.enter:not(.st-waiting) { animation: sl-card-in .38s cubic-bezier(.34, 1.3, .64, 1); }
+html.paused #chats .sl-live .card.enter,
+html.covered #chats .sl-live .card.enter,
+html.power-ultra #chats .sl-live .card.enter,
+html.paused #chats .sl-row.arrive,
+html.covered #chats .sl-row.arrive,
+html.power-ultra #chats .sl-row.arrive { animation: none !important; opacity: 1 !important; transform: none !important; }
 @keyframes sl-card-in { from { opacity: 0; transform: translateY(-.6em) scale(.97); } }
 #chats .card:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 1px; }
 .sl-sec .live-note { color: var(--txt3); }
