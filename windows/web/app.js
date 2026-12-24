@@ -1430,7 +1430,7 @@ function renderLimits() {
   const syncLimitsPin = (open) => {
     if (open) {
       window.uiPin?.setPaused?.(true);
-    } else if (!window.DbView?.isOpen?.() && !window.TrackerView?.isOpen?.() && !window.ExtensionsView?.isOpen?.() && !window.VscView?.isOpen?.() && !document.getElementById('cloudui')?.classList.contains('on')) {
+    } else if (!window.DbView?.isOpen?.() && !window.TrackerView?.isOpen?.() && !window.ExtensionsView?.isOpen?.() && !window.VscView?.isOpen?.() && !window.RemoteView?.isOpen?.() && !document.getElementById('cloudui')?.classList.contains('on')) {
       window.uiPin?.setPaused?.(false);
     }
   };

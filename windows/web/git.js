@@ -104,6 +104,9 @@ window.GitView = (() => {
   const VSC_ICON =
     '<svg class="np-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/><path d="m14.5 4-5 16"/></svg>';
+  const REMOTE_ICON =
+    '<svg class="np-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01M10 6.5h8M10 17.5h8"/></svg>';
   const bar = document.createElement('nav');
   bar.id = 'activity';
   bar.innerHTML =
@@ -114,6 +117,7 @@ window.GitView = (() => {
     (window.Notes ? `<a class="vs-ab" tabindex="0" data-view="notes" title="Notes">${window.Notes.icon}</a>` : '') +
     `<a class="vs-ab" tabindex="0" id="nav-tracker" data-view="tracker" title="Time Tracker">${TRACKER_ICON}</a>` +
     `<a class="vs-ab" tabindex="0" id="nav-db" data-view="db" title="Database (DB Studio)">${DB_ICON}</a>` +
+    `<a class="vs-ab" tabindex="0" id="nav-remote" data-view="remote" title="Remote Files (FTP / FTPS / SFTP)">${REMOTE_ICON}</a>` +
     // The Roadmap (roadmap.js): vote for what comes next; its badge counts the votes left.
     (window.Roadmap ? `<a class="vs-ab" data-view="roadmap" title="Roadmap: vote for what comes next">${ci('rocket')}<b class="vs-badge" hidden></b></a>` : '') +
     `<a class="vs-ab" data-view="friends" title="Friends and messages">${ci('organization')}<b class="vs-badge" hidden></b></a>` +
@@ -1280,8 +1284,9 @@ window.GitView = (() => {
       window.TrackerView?.setVisible?.(false);
       window.DbView?.setVisible?.(false);
       window.VscView?.setVisible?.(false);
+      window.RemoteView?.setVisible?.(false);
       window.uiPin?.setPaused?.(true);
-    } else if (!window.TrackerView?.isOpen?.() && !window.DbView?.isOpen?.() && !window.VscView?.isOpen?.() && !app.classList.contains('cloud-mode')) {
+    } else if (!window.TrackerView?.isOpen?.() && !window.DbView?.isOpen?.() && !window.VscView?.isOpen?.() && !window.RemoteView?.isOpen?.() && !app.classList.contains('cloud-mode')) {
       window.uiPin?.setPaused?.(false);
     }
     mark(on ? 'git' : 'dash');
@@ -1308,6 +1313,7 @@ window.GitView = (() => {
       window.Cloud?.showView(null);
       window.DbView?.setVisible?.(false);
       window.VscView?.setVisible?.(false);
+      window.RemoteView?.setVisible?.(false);
       window.uiPin?.setPaused?.(true);
       window.TrackerView?.setVisible?.(true);
       mark('tracker');
@@ -1319,6 +1325,7 @@ window.GitView = (() => {
       window.Cloud?.showView(null);
       window.TrackerView?.setVisible?.(false);
       window.VscView?.setVisible?.(false);
+      window.RemoteView?.setVisible?.(false);
       window.uiPin?.setPaused?.(true);
       window.DbView?.setVisible?.(true);
       mark('db');
@@ -1330,14 +1337,28 @@ window.GitView = (() => {
       window.Cloud?.showView(null);
       window.TrackerView?.setVisible?.(false);
       window.DbView?.setVisible?.(false);
+      window.RemoteView?.setVisible?.(false);
       window.uiPin?.setPaused?.(true);
       window.VscView?.setVisible?.(true);
       mark('vsc');
       return;
     }
+    if (v === 'remote') {
+      if (window.RemoteView?.isOpen?.()) return switchTo('dash');
+      setOpen(false);
+      window.Cloud?.showView(null);
+      window.TrackerView?.setVisible?.(false);
+      window.DbView?.setVisible?.(false);
+      window.VscView?.setVisible?.(false);
+      window.uiPin?.setPaused?.(true);
+      window.RemoteView?.setVisible?.(true);
+      mark('remote');
+      return;
+    }
     window.TrackerView?.setVisible?.(false);
     window.DbView?.setVisible?.(false);
     window.VscView?.setVisible?.(false);
+    window.RemoteView?.setVisible?.(false);
     // Source Control's icon while it shows: its side bar goes (the editor takes the whole width) or comes back, as in
     // VS Code; opened from elsewhere, it comes with its side bar.
     if (v === 'git' && open) {

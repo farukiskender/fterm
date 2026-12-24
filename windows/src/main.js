@@ -18,9 +18,10 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { fileURLToPath } = require('url');
 const { createTracker } = require('./tracker');
-const { registerDbIpc } = require('./db');
+const { registerDbIpc, closeAllDbSessions } = require('./db');
 const { registerExtensionsIpc } = require('./extensions');
 const { registerVscIpc } = require('./vsc');
+const { registerRemoteIpc } = require('./remote');
 
 // ---------- the release's guard ----------
 // A released app (packaged) signs its API calls only through resources\guard.node (native/guard.c), which signs nothing
@@ -2855,8 +2856,8 @@ function newFrame(place) {
     e.preventDefault();
     f.steppedAside = false;
     const hadKeys = win.isFocused();
-    win.setParentWindow(null);
     win.hide();
+    if (win.getParentWindow()) win.setParentWindow(null);
     // Undo Close brings it back, the one hidden last first: by any of its terminals that still runs then (the one with the
     // keys first). Panes closed out of other windows earlier and put here since don't go back there any more.
     for (const id of live) {
@@ -6100,6 +6101,21 @@ function launchArgs(args, cwd, atLaunch = false) {
     } else if (list[i] === '--update') {
       acted = true;
       updates.rightAwayNow();
+    } else if (!/^--/.test(list[i]) && list[i] !== '.' && !/\.asar$/i.test(list[i]) && !/conpty_console_list_agent/i.test(list[i])) {
+      try {
+        const candidate = path.resolve(cwd || process.cwd(), list[i]);
+        if (!/^[\\/]{2}/.test(candidate) && fs.existsSync(candidate) && fs.statSync(candidate).isFile() && files.canOpen(candidate)) {
+          acted = true;
+          const openIt = () => {
+            showDashboard();
+            files.allow(candidate);
+            run(dashView, 'if (!window.VscView?.isOpen?.()) window.GitView?.view?.("vsc")');
+            showFileInEditor(candidate, null, null, path.dirname(candidate));
+          };
+          if (dash && !dash.isDestroyed()) openIt();
+          else setTimeout(openIt, 1200);
+        }
+      } catch {}
     }
   }
   return acted;
@@ -6158,7 +6174,9 @@ app.whenReady().then(() => {
     if (dashView && !dashView.webContents.isDestroyed()) dashView.webContents.send('tracker:projectsChanged', data);
   };
   ipcMain.handle('tracker:summary', (_e, days) => tracker.summary(days));
-  registerDbIpc();
+  registerDbIpc({
+    getWebContents: () => (dashView && !dashView.webContents.isDestroyed() ? dashView.webContents : null),
+  });
   registerExtensionsIpc();
   registerVscIpc({
     getDash: () => dash,
@@ -6167,6 +6185,22 @@ app.whenReady().then(() => {
     onOpenTerminal: (cwd) => {
       const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
       openChatWindow({ cwd: dir, claudeArgs: null, title: path.basename(dir) || dir, runCommand: defaultAgentCommand() });
+    },
+  });
+  const remoteMgr = registerRemoteIpc({
+    getDash: () => dash,
+    getDashView: () => dashView,
+    safeStorage,
+    files,
+    powerMonitor,
+    onOpenSshTerminal: (profile, remoteCwd) => {
+      const port = Number(profile.port) || 22;
+      const keyArg = profile.authType === 'key' && profile.privateKeyPath ? ` -i "${profile.privateKeyPath}"` : '';
+      const target = `${profile.username}@${profile.host}`;
+      const cmd = remoteCwd && remoteCwd !== '/'
+        ? `ssh -p ${port}${keyArg} -t ${target} "cd '${String(remoteCwd).replace(/'/g, "'\\''")}' && exec \\$SHELL -l"`
+        : `ssh -p ${port}${keyArg} ${target}`;
+      openChatWindow({ cwd: os.homedir(), claudeArgs: null, title: `SSH · ${profile.name}`, runCommand: cmd });
     },
   });
   let pinEnabled = false;
@@ -6589,6 +6623,8 @@ function leave() {
   settings.flushSync();
   quitting = true;
   if (tracker) tracker.stop();
+  closeAllDbSessions('quit').catch(() => {});
+  remoteMgr?.disposeAll?.().catch?.(() => {});
   if (tray) { tray.destroy(); tray = null; }
   // A clean up under way: what runs finishes, nothing more starts (its log says so).
   cleanup.quitting();

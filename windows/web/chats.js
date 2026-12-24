@@ -798,6 +798,7 @@
     const app = $('app');
     return !!app && !app.classList.contains('git-mode') && !app.classList.contains('cloud-mode')
       && !window.TrackerView?.isOpen?.() && !window.DbView?.isOpen?.()
+      && !window.VscView?.isOpen?.() && !window.RemoteView?.isOpen?.()
       && !document.querySelector('.askbox, #cloudui .menu');
   };
   const focusSearch = () => {

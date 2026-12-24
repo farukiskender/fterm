@@ -337,6 +337,34 @@
   align-items: center;
   font-size: 13px;
 }
+.vsc-welcome[hidden] { display: none !important; }
+#vsc-view [hidden] { display: none !important; }
+.vsc-status {
+  height: 22px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  font-size: 11px;
+  border-top: 1px solid var(--line);
+  background: rgba(var(--panel-rgb, 14, 16, 20), 0.96);
+  color: var(--dim);
+  user-select: none;
+}
+.vsc-status-left, .vsc-status-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.vsc-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vsc-status-item:hover { color: var(--hi, #fff); }
 .vsc-ext-mount {
   flex: 1;
   min-height: 0;

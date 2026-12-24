@@ -94,12 +94,22 @@ if (full) {
       listConnections: () => ipcRenderer.invoke('db:listConnections'),
       saveConnection: (conn) => ipcRenderer.invoke('db:saveConnection', conn),
       deleteConnection: (id) => ipcRenderer.invoke('db:deleteConnection', id),
+      connect: (id) => ipcRenderer.invoke('db:connect', id),
+      disconnect: (id, reason) => ipcRenderer.invoke('db:disconnect', id, reason),
+      disconnectAll: (reason) => ipcRenderer.invoke('db:disconnectAll', reason),
+      getSessionStates: () => ipcRenderer.invoke('db:getSessionStates'),
+      onStatusChanged: (fn) => {
+        if (typeof fn !== 'function') return () => {};
+        const handler = (_e, data) => fn(data);
+        ipcRenderer.on('db:statusChanged', handler);
+        return () => ipcRenderer.removeListener('db:statusChanged', handler);
+      },
       testConnection: (conn) => ipcRenderer.invoke('db:testConnection', conn),
       listTables: (conn) => ipcRenderer.invoke('db:listTables', conn),
       getColumns: (conn, tableName, schema) => ipcRenderer.invoke('db:getColumns', conn, tableName, schema),
       getSchemaGraph: (conn) => ipcRenderer.invoke('db:getSchemaGraph', conn),
       runQuery: (conn, sql) => ipcRenderer.invoke('db:runQuery', conn, sql),
-      dropTable: (conn, tableName, schema) => ipcRenderer.invoke('db:dropTable', conn, tableName, schema),
+      dropTable: (conn, tableName, schema, tableType) => ipcRenderer.invoke('db:dropTable', conn, tableName, schema, tableType),
       exportBackup: (conn, filePath) => ipcRenderer.invoke('db:exportBackup', conn, filePath),
       restoreBackup: (conn, filePath) => ipcRenderer.invoke('db:restoreBackup', conn, filePath),
       pickFile: (filters) => ipcRenderer.invoke('db:pickFile', filters),
@@ -133,6 +143,38 @@ if (full) {
       openFile: (filePath, line, cwd) => ipcRenderer.invoke('vsc:openFile', filePath, line, cwd),
       openTerminal: (cwd) => ipcRenderer.invoke('vsc:openTerminal', cwd),
       search: (rootDir, query) => ipcRenderer.invoke('vsc:search', rootDir, query),
+    });
+
+    contextBridge.exposeInMainWorld('remote', {
+      listProfiles: () => ipcRenderer.invoke('remote:listProfiles'),
+      saveProfile: (profile) => ipcRenderer.invoke('remote:saveProfile', profile),
+      deleteProfile: (id) => ipcRenderer.invoke('remote:deleteProfile', id),
+      testProfile: (profile) => ipcRenderer.invoke('remote:testProfile', profile),
+      pickKeyFile: () => ipcRenderer.invoke('remote:pickKeyFile'),
+      pickLocalFolder: () => ipcRenderer.invoke('remote:pickLocalFolder'),
+      connect: (profileId) => ipcRenderer.invoke('remote:connect', profileId),
+      disconnect: (profileId) => ipcRenderer.invoke('remote:disconnect', profileId),
+      getSessions: () => ipcRenderer.invoke('remote:getSessions'),
+      listRemote: (profileId, remoteDir) => ipcRenderer.invoke('remote:listRemote', profileId, remoteDir),
+      statRemote: (profileId, remotePath) => ipcRenderer.invoke('remote:statRemote', profileId, remotePath),
+      mkdirRemote: (profileId, remoteDir, name) => ipcRenderer.invoke('remote:mkdirRemote', profileId, remoteDir, name),
+      renameRemote: (profileId, oldPath, newPath) => ipcRenderer.invoke('remote:renameRemote', profileId, oldPath, newPath),
+      deleteRemote: (profileId, remotePath, isDir) => ipcRenderer.invoke('remote:deleteRemote', profileId, remotePath, isDir),
+      chmodRemote: (profileId, remotePath, mode) => ipcRenderer.invoke('remote:chmodRemote', profileId, remotePath, mode),
+      listLocal: (localDir) => ipcRenderer.invoke('remote:listLocal', localDir),
+      mkdirLocal: (localDir, name) => ipcRenderer.invoke('remote:mkdirLocal', localDir, name),
+      renameLocal: (oldPath, newPath) => ipcRenderer.invoke('remote:renameLocal', oldPath, newPath),
+      deleteLocal: (localPath, isDir) => ipcRenderer.invoke('remote:deleteLocal', localPath, isDir),
+      upload: (profileId, localPath, remoteDir) => ipcRenderer.invoke('remote:upload', profileId, localPath, remoteDir),
+      download: (profileId, remotePath, localDir) => ipcRenderer.invoke('remote:download', profileId, remotePath, localDir),
+      cancelTransfer: (transferId) => ipcRenderer.invoke('remote:cancelTransfer', transferId),
+      openForEdit: (profileId, remotePath) => ipcRenderer.invoke('remote:openForEdit', profileId, remotePath),
+      syncEdited: (tmpPath) => ipcRenderer.invoke('remote:syncEdited', tmpPath),
+      closeEdit: (tmpPath) => ipcRenderer.invoke('remote:closeEdit', tmpPath),
+      openSshTerminal: (profileId, remoteCwd) => ipcRenderer.invoke('remote:openSshTerminal', profileId, remoteCwd),
+      onStatus: (cb) => ipcRenderer.on('remote:status', (_e, p) => cb(p)),
+      onProgress: (cb) => ipcRenderer.on('remote:progress', (_e, p) => cb(p)),
+      onEditSynced: (cb) => ipcRenderer.on('remote:editSynced', (_e, p) => cb(p)),
     });
   }
 }

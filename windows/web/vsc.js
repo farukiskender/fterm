@@ -76,7 +76,8 @@
     '    </div>' +
     '    <div class="vsc-ext-mount" id="vsc-ext-mount" hidden></div>' +
     '  </main>' +
-    '</div>';
+    '</div>' +
+    '<div class="vsc-status" id="vsc-status"><div class="vsc-status-left" id="vsc-st-left"></div><div class="vsc-status-right" id="vsc-st-right"></div></div>';
 
   const sideEl = view.querySelector('#vsc-side');
   const sideTitleEl = view.querySelector('#vsc-side-title');
@@ -182,6 +183,31 @@
     }
   }
 
+  function updateStatusBar(tabId) {
+    const stLeft = view.querySelector('#vsc-st-left');
+    const stRight = view.querySelector('#vsc-st-right');
+    if (!stLeft || !stRight) return;
+    const folderName = rootDir ? (rootDir.split(/[\\/]/).filter(Boolean).pop() || rootDir) : 'No Folder';
+    stLeft.innerHTML = `<span class="vsc-status-item" data-vact="pick-folder" title="${esc(rootDir || 'Open Folder')}">${ci('folder-opened')}${esc(folderName)}</span>` +
+      `<span class="vsc-status-item" data-vact="open-term" title="Open Integrated Terminal">${ci('terminal')}Terminal</span>`;
+    if (!tabId) {
+      stRight.innerHTML = '<span class="vsc-status-item">UTF-8</span>';
+      return;
+    }
+    const st = typeof FE.status === 'function' ? FE.status(tabId) : null;
+    const items = [];
+    if (st?.preview) {
+      items.push('<span class="vsc-status-item">Preview</span>');
+    } else if (st?.line || st?.col) {
+      items.push(`<span class="vsc-status-item">Ln ${st.line || 1}, Col ${st.col || 1}</span>`);
+    }
+    if (st?.indent) items.push(`<span class="vsc-status-item">${esc(st.indent)}</span>`);
+    items.push(`<span class="vsc-status-item">${esc(st?.encoding || 'UTF-8')}</span>`);
+    if (st?.eol) items.push(`<span class="vsc-status-item">${esc(st.eol)}</span>`);
+    if (st?.language) items.push(`<span class="vsc-status-item">${esc(st.language)}</span>`);
+    stRight.innerHTML = items.join('');
+  }
+
   function renderEditorChrome() {
     if (!FE || !open || rail === 'extensions') return;
     if (FE.host.parentElement !== edHostEl) edHostEl.appendChild(FE.host);
@@ -192,6 +218,7 @@
       tabRowEl.innerHTML = '';
       edaEl.innerHTML = `<button type="button" class="vsc-ico-btn" data-vact="open-term" title="Open Terminal Here">${ci('terminal')}</button>`;
       crumbsEl.innerHTML = '';
+      updateStatusBar(null);
       return;
     }
     if (!activeTab || !list.some((x) => x.id === activeTab)) {
@@ -210,6 +237,8 @@
     edaEl.innerHTML = acts + `<a class="vs-al" data-vact="open-term" title="Open Terminal Here">${ci('terminal')}</a>`;
     const parts = FE.crumbs(activeTab);
     crumbsEl.innerHTML = parts.map((p) => `<span>${esc(p)}</span>`).join(ci('chevron-right'));
+    updateStatusBar(activeTab);
+    requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
   }
 
   async function pick(id) {
