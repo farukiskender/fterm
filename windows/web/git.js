@@ -1389,7 +1389,7 @@ window.GitView = (() => {
 
   // The list keeps up while it's open (a session writing shows at once); the badge and the cards every 15 s.
   // Only while the dashboard shows (the app pauses it when hidden): every few seconds when open, else for the badge.
-  const shown = () => document.visibilityState === 'visible' && !document.documentElement.classList.contains('paused');
+  const shown = () => document.visibilityState === 'visible' && !document.documentElement.classList.contains('paused') && !document.documentElement.classList.contains('covered');
   setInterval(() => open && shown() && load(), 4000);
   setInterval(() => !open && shown() && load(), 15_000);
   load();

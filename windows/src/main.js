@@ -6,6 +6,11 @@ const {
   app, BaseWindow, BrowserWindow, WebContentsView, webContents, ipcMain, dialog, Menu, shell, screen, powerMonitor, nativeTheme, net,
   clipboard, ClipboardItem, nativeImage, safeStorage, protocol, session, Tray,
 } = require('electron');
+if (process.argv.some((a) => /conpty_console_list_agent(\.js)?$/.test(a))) {
+  app.exit(0);
+  return;
+}
+const { createLoopBreaker } = require('./windowloop');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -121,9 +126,7 @@ const { createNotesAI } = require('./notesai');
 const { createFeedPanel } = require('./feedpanel');
 const { createChatTrash } = require('./chattrash');
 const { createTermFont } = require('./termfont');
-const { createMascot } = require('./mascot');
 const { createDesk } = require('./deskhelper');
-const { createMascotAsset } = require('./mascotasset');
 const { createShareCard } = require('./sharecard');
 const { createShortcuts } = require('./shortcuts');
 const panes = require('./panes');
@@ -167,8 +170,6 @@ if (process.platform === 'win32' && !app.commandLine.hasSwitch('user-data-dir'))
 // The second launch's own arguments go to the first as they were typed (second-instance's `argv` is Chromium's, whose
 // switches can come reordered, away from the folder or id after them): --new-terminal, --open-session (launchArgs).
 if (!app.requestSingleInstanceLock({ argv: process.argv.slice(1), cwd: process.cwd() })) return app.quit();
-// viktoria:// (her downloaded pak, served to her overlay's own session only: mascotasset.js). Before the app is ready.
-protocol.registerSchemesAsPrivileged([{ scheme: 'viktoria', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 // Sounds (the turn-finished chime when sound is on, the notices' pings) play without a click on the page first, as on the Mac.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 nativeTheme.themeSource = 'dark';
@@ -793,26 +794,44 @@ function showCleanup() {
 // on. Her mischief (0 Calm … 3 Crazy) starts at 3 in staging only, 1 otherwise, as on the Mac.
 // Her model and motions: one pak, downloaded the first time the user asks for her (the Mac's MascotAsset). Plain http to
 // this PC only in a staging build or a run from the sources.
-const mascotAsset = createMascotAsset({
-  app, net, cloud, settings, staging: STAGING,
-  localOk: STAGING || !RELEASE,
-  enable: (on) => settings.set('mascotEnabled', on),
-  onChange: (readinessChanged) => mascot.assetChanged(readinessChanged),
-});
-const mascot = createMascot({
-  BrowserWindow, screen, WEB, webPrefs, checkPages, settings, asset: mascotAsset,
-  defaultEnabled: STAGING || (!RELEASE && !PROBE),
-  defaultMischief: STAGING ? 3 : 1,
-  run,
-  dash: () => dash, dashView: () => dashView, chatsView: () => null,
-  terminals: mascotTerminals,
-  inFront: () => appInFront(),
-  openView: mascotOpenView,
-  navTap: mascotNavTap,
-  closeTerminal: mascotHideTerminal,
-  hideTerminal: mascotHideTerminal,
-  onSwitch: syncViktoriaMenu,
-});
+const mascotAsset = {
+  init: () => {},
+  get: () => {},
+  cancel: () => {},
+  remove: () => {},
+  loadFailed: () => {},
+  attach: () => {},
+  isReady: () => false,
+  json: () => '{"state":"none","got":0,"total":0}',
+};
+const mascot = {
+  enabled: () => false,
+  stored: () => false,
+  setEnabled: () => {},
+  mischief: () => -1,
+  setMischief: () => {},
+  pushToPages: () => {},
+  pushAsset: () => {},
+  assetChanged: () => {},
+  refresh: () => {},
+  stop: () => {},
+  appMouse: () => {},
+  has: () => false,
+  handle: () => true,
+  dashboardChanged: () => {},
+  terminalsChanged: () => {},
+  onDisplaysChanged: () => {},
+  focusChanged: () => {},
+  setAsleep: () => {},
+  onThemeChooserOpened: () => {},
+  updateWebPanels: () => {},
+  updateSidebarRects: () => {},
+  updateSessions: () => {},
+  onEvents: () => {},
+  onSocial: () => {},
+  onTyping: () => {},
+  updateIdle: () => {},
+};
 
 // The dashboard views she may open: the same list the Mac allows.
 const MASCOT_VIEWS = ['dash', 'board', 'notes', 'friends', 'themes', 'notifications', 'roadmap', 'git'];
@@ -1419,30 +1438,13 @@ app.on('web-contents-created', (_e, contents) => {
       if (tabdrag.cancel()) { e.preventDefault(); return; }
     }
   });
-  // A mouse button down in any of the app's pages (not Viktoria's own window): no cursor hold starts, and a running one
-  // ends (mascot.appMouse), as the Mac's "never move a cursor that is dragging something".
-  contents.on('input-event', (_e, input) => {
-    if (mascot.has(contents)) return;
-    if (input.type === 'mouseDown') mascot.appMouse(true);
-    else if (input.type === 'mouseUp') mascot.appMouse(false);
-  });
   contents.on('will-navigate', (e, url) => {
-    // Her window never goes anywhere else (mascot.js stops it), and a link out of it opens nothing either.
-    if (mascot.has(contents)) return;
     if (ownPage(url)) return;
     e.preventDefault();
     if (/^(https?|mailto):/i.test(url)) openExternalSafe(url);
     else if (/^vscode:/i.test(url)) askToOpen(url);
   });
 });
-
-// A window of the app being dragged by its title bar or resized by an edge holds a button down too (the pages see none of
-// it): the same flag for Viktoria's cursor hold, until the move or resize ends.
-function watchMoves(w) {
-  for (const ev of ['will-move', 'will-resize']) w.on(ev, () => mascot.appMouse(true));
-  for (const ev of ['moved', 'resized']) w.on(ev, () => mascot.appMouse(false));
-}
-app.on('browser-window-created', (_e, w) => watchMoves(w));
 
 // Another app's link: that app opens it once the user says so. Nothing on this PC opens it: nothing happens.
 async function askToOpen(url) {
@@ -1536,7 +1538,7 @@ function createDashboard() {
   // The size kept goes on with setBounds, not the constructor: at 125% the constructor makes the window a few pixels
   // bigger than asked, so it grew at every launch.
   if (kept) win.setBounds({ x: kept.x, y: kept.y, width: kept.width, height: kept.height });
-  watchMoves(win);
+  watchLoop(win);
   if (!PROBE) keepDashBounds(win);
   // The app's menu and its keys (Ctrl+N, Ctrl+K, Ctrl+Q…), as the other windows have them.
   if (process.platform !== 'darwin' && Menu.getApplicationMenu()) win.setMenu(Menu.getApplicationMenu());
@@ -1607,10 +1609,6 @@ function createDashboard() {
   for (const ev of ['focus', 'blur', 'minimize', 'restore', 'show', 'hide']) win.on(ev, () => setImmediate(visibility));
   for (const ev of ['focus', 'restore', 'show']) win.on(ev, pinAllToDash);
   for (const ev of ['focus', 'restore', 'show']) win.on(ev, () => noteWindows.pinAll());
-  // Viktoria walks on the dashboard's surfaces: where it is, how big and whether it shows are hers to know.
-  for (const ev of ['move', 'resize', 'minimize', 'restore', 'maximize', 'unmaximize', 'show', 'hide', 'enter-full-screen', 'leave-full-screen']) {
-    win.on(ev, () => mascot.dashboardChanged());
-  }
   // The dashboard brought to the front by Windows (a terminal in front of it hid, with Ctrl+W or the swapped Esc, or
   // Alt+Tab) is a window with neither page holding the keys: they went nowhere, the menu's (Ctrl+Shift+N, Ctrl+K…)
   // too. Its page gets them then, as showDashboard gives them.
@@ -1621,9 +1619,6 @@ function createDashboard() {
   // The level-up waits for the app to be in front (the notices' "focus"): the app's focus events are BrowserWindows'.
   win.on('focus', tellFocus);
   win.on('blur', () => setImmediate(tellFocus));
-  // Likewise Viktoria's: coming back to the dashboard greets her, leaving it lets go of the cursor.
-  win.on('focus', () => setImmediate(() => mascot.focusChanged()));
-  win.on('blur', () => setImmediate(() => mascot.focusChanged()));
   // The app in front again: the taskbar buttons flashing for a chat that needs you stop (askAttention); the terminal
   // items of the menu go off while it has the keys.
   win.on('focus', stopAttention);
@@ -2315,13 +2310,26 @@ function handleRadar(msg) {
 let modalOpen = false;
 // The terminal windows pinned on top of every app (their strip's pin, term:pin): never the dashboard's children then.
 const pinnedWins = new WeakSet();
+const loops = createLoopBreaker();
+function windowChanged(win) {
+  if (!loops.note(win)) return;
+  setTimeout(() => {
+    if (!win.isDestroyed() && win !== dash && win.isVisible() && win.getParentWindow()) win.setParentWindow(null);
+  }, 0);
+}
+function watchLoop(win) {
+  for (const ev of ['minimize', 'restore', 'show', 'hide']) win.on(ev, () => windowChanged(win));
+}
 function pinToDash(win) {
   if (PROBE || !win || win.isDestroyed() || win.isMinimized()) return;
-  const parent = !modalOpen && !pinnedWins.has(win) && dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized() ? dash : null;
-  if (win.getParentWindow() !== parent) win.setParentWindow(parent);
+  const parent = !modalOpen && !pinnedWins.has(win) && dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized() && !loops.held(win) && !loops.held(dash) ? dash : null;
+  if (win.getParentWindow() !== parent) {
+    win.setParentWindow(parent);
+    if (parent) windowChanged(win);
+  }
 }
 function pinAllToDash() {
-  if (modalOpen || !dash || dash.isDestroyed() || !dash.isVisible() || dash.isMinimized()) return;
+  if (modalOpen || !dash || dash.isDestroyed() || !dash.isVisible() || dash.isMinimized() || loops.held(dash)) return;
   for (const c of chats.values()) if (!c.steppedAside && c.win && !c.win.isDestroyed() && c.win.isVisible() && !c.win.isMinimized()) pinToDash(c.win);
   for (const w of panels.chats.values()) if (!w.steppedAside && !w.isDestroyed() && w.isVisible()) pinToDash(w);
 }
@@ -2723,12 +2731,9 @@ function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!
   });
   // The pane with the keys is its window's own: its title, its worktree's menu items, the tab bar's name.
   wc.on('focus', () => paneFocused(id));
-  // Real keys only (a modifier alone isn't typing): Viktoria may notice, and may come to hide this terminal. The keys for
-  // tabs and panes act here, before the page, while the window has tabs or a split to act on (paneKeys); with one tab
-  // and one pane they go on to the shell.
-  const MODIFIER_KEYS = ['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock', 'OS'];
+  // The keys for tabs and panes act here, before the page, while the window has tabs or a split to act on (paneKeys);
+  // with one tab and one pane they go on to the shell.
   wc.on('before-input-event', (e, input) => {
-    if (input.type === 'keyDown' && !MODIFIER_KEYS.includes(input.key)) mascot.onTyping(id);
     if (paneKeys(frameHolding(id), input)) e.preventDefault();
   });
   wc.setWindowOpenHandler(({ url }) => {
@@ -2823,8 +2828,6 @@ function newFrame(place) {
     }
     syncShipMenu();
   });
-  // Where this window is and whether it shows decide where she can stand on it.
-  for (const ev of ['move', 'resize', 'show', 'hide', 'minimize', 'restore', 'closed']) win.on(ev, () => mascot.terminalsChanged());
   for (const ev of ['resize', 'maximize', 'unmaximize', 'restore', 'enter-full-screen', 'leave-full-screen']) win.on(ev, () => layoutFrame(f));
   // Alt shows the menu bar (autoHideMenuBar) and the content area loses its height with no resize event: the window's own
   // view says so, and the panes fit in what's left (Claude's input line isn't cut off at the bottom).
@@ -2837,8 +2840,9 @@ function newFrame(place) {
       if ((wParam.readUInt32LE(0) & 0xfff0) === 0xf020 && win.getParentWindow()) win.setParentWindow(null);
     });
   }
+  watchLoop(win);
   win.on('minimize', () => win.getParentWindow() && win.setParentWindow(null));
-  win.on('restore', () => !f.steppedAside && pinToDash(win));
+  win.on('restore', () => !f.steppedAside && !loops.held(win) && pinToDash(win));
   // Closing a window (Ctrl+Shift+W, its ×) only hides it, as on the Mac: what runs in its tabs and panes goes on, Claude as a
   // session on the orbit and a terminal as the same car it was (no blast), and a click there brings the window back. End
   // Session ends one. Quitting closes them all: their sessions were seen to just before (the host's go on).
@@ -4788,9 +4792,6 @@ function tellFocus() {
 app.on('browser-window-focus', tellFocus);
 // Going from one of the app's windows to another blurs the first before the second has focus.
 app.on('browser-window-blur', () => setImmediate(tellFocus));
-// Viktoria greets when the app comes to the front and lets go of the cursor when it leaves.
-app.on('browser-window-focus', () => setImmediate(() => mascot.focusChanged()));
-app.on('browser-window-blur', () => setImmediate(() => mascot.focusChanged()));
 
 // ---------- a chat that needs you ----------
 // A chat waiting for the user (an approval, a question) while the app is behind other windows: a notice in the corner
@@ -5418,15 +5419,14 @@ const updates = (() => {
       }
     });
     const look = () => {
+      if (powerMonitor.isOnBatteryPower()) return;
       poll().catch(() => {});
-      apiRelease().catch(() => {});
     };
-    setTimeout(look, 10_000);
-    setInterval(look, 60_000);
-    // Back from sleep or the lock screen: at once, not at the next minute.
+    setTimeout(look, 15_000);
+    setInterval(look, 1_800_000);
     powerMonitor.on('resume', look);
     powerMonitor.on('unlock-screen', look);
-    setInterval(maybeRestart, 60_000);
+    setInterval(() => { if (ready) maybeRestart(); }, 60_000);
   }
 
   // A new release shows within a minute of going out, as on the Mac (whose heartbeat asks the API every minute; it was
@@ -6455,14 +6455,15 @@ app.whenReady().then(() => {
   }
   // The orbit's cinematic camera waits for minutes without input; the terminals ride the orbit as cars.
   setInterval(() => {
-    toDash(`idle(${powerMonitor.getSystemIdleTime().toFixed(1)})`);
-    mascot.updateIdle(powerMonitor.getSystemIdleTime());
-    pushTerminals();
-    // A chat window opened or ended between the engine's states: the list says "in a window" or stops saying it.
-    pushWinOpen();
-    pushChats();
-    // The taskbar's waiting count on the right buttons (a terminal opened while the dashboard is closed), and the Window
-    // menu's list: each only when something changed.
+    const dashVisible = !!(dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized());
+    const idleSec = powerMonitor.getSystemIdleTime();
+    global.__ftermSlowPoll = !dashVisible || powerMonitor.isOnBatteryPower() || idleSec > 120;
+    if (dashVisible) {
+      toDash(`idle(${idleSec.toFixed(1)})`);
+      pushTerminals();
+      pushWinOpen();
+      pushChats();
+    }
     badge();
     windowsChanged();
   }, 2000);
@@ -6482,15 +6483,12 @@ app.whenReady().then(() => {
   powerMonitor.on('resume', () => {
     cloud.kick();
     notesNetBack();
+    tracker?.resume();
   });
-  // Viktoria rests while the PC is locked or asleep (the Mac's display sleep), and lets go of the cursor at once.
-  powerMonitor.on('lock-screen', () => mascot.setAsleep('lock', true));
-  powerMonitor.on('unlock-screen', () => mascot.setAsleep('lock', false));
-  powerMonitor.on('suspend', () => mascot.setAsleep('suspend', true));
-  powerMonitor.on('resume', () => mascot.setAsleep('suspend', false));
-  // A display plugged in, unplugged or changed: she moves to one that is there and learns its edges.
-  for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, () => mascot.onDisplaysChanged());
-  // Power save comes on by itself on a low battery (power.js), and goes off again on the adapter.
+  powerMonitor.on('suspend', () => tracker?.pause());
+  powerMonitor.on('lock-screen', () => tracker?.pause());
+  powerMonitor.on('unlock-screen', () => tracker?.resume());
+  // Power save comes on by itself on battery/low battery (power.js), and goes off again on the adapter.
   powerMonitor.on('on-battery', () => power.update());
   powerMonitor.on('on-ac', () => power.update());
   // Chats and terminals that outlived the last launch come back hidden, as on the Mac, so a launch doesn't throw windows

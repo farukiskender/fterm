@@ -199,7 +199,7 @@ window.Cloud = (() => {
     $id('.id-bdg').insertAdjacentHTML(
       'afterend',
       `<button class="orb-chip" type="button" aria-haspopup="dialog" aria-expanded="${orbPopEl ? 'true' : 'false'}" aria-label="${esc(`ORB balance ${labelText}. Details`)}" title="Your ORB">` +
-        `<img src="orb.png" alt=""><span class="orb-v"><span class="orb-n">${orbNum(o.balance)}</span><i class="orb-tick" aria-hidden="true"></i></span></button>`,
+        `<span class="orb-v"><span class="orb-n">${orbNum(o.balance)}</span><i class="orb-tick" aria-hidden="true"></i></span></button>`,
     );
   }
 
@@ -2822,7 +2822,7 @@ window.Cloud = (() => {
     const done = o.dailyCapMin && o.earnedTodaySeconds >= capSec;
     const row = (k, v, sub) => `<div class="orb-r"><span>${k}</span><b>${v}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
     orbPopEl.innerHTML =
-      `<div class="orb-bal"><img src="orb.png" alt=""><b>${T(o.balance)}</b><span>ORB</span></div>` +
+      `<div class="orb-bal"><b>${T(o.balance)}</b><span>ORB</span></div>` +
       row('Earning', `${T(o.ratePerHour)} ORB/h`, done ? 'Today’s limit is reached' : 'Only while you work') +
       (Number.isFinite(o.earnedToday) ? row('Earned today', `+${T(o.earnedToday)}`, o.dailyCapMin ? `${Xp.dur(Math.min(o.earnedTodaySeconds || 0, capSec))} of ${Xp.dur(capSec)}` : '') : '') +
       row('Attack price', `${T(o.attackPrice)} ORB`, 'Refunded if you cancel the lock') +

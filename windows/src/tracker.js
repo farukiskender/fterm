@@ -490,8 +490,9 @@ function createTracker({
     flush(true);
   }
 
-  const pollTimer = setInterval(tick, pollMs);
-  const flushTimer = setInterval(flush, 30000);
+  let paused = false;
+  const pollTimer = setInterval(() => { if (!paused) tick(); }, pollMs);
+  const flushTimer = setInterval(() => { if (!paused) flush(); }, 30000);
   if (pollTimer.unref) pollTimer.unref();
   if (flushTimer.unref) flushTimer.unref();
 
@@ -504,6 +505,8 @@ function createTracker({
     setChatProject,
     addProjectTokens,
     getGitStats,
+    pause: () => { paused = true; },
+    resume: () => { paused = false; },
     stop,
   };
 }

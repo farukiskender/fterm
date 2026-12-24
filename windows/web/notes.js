@@ -4744,7 +4744,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     drawBoard();
   });
   // "5m ago" stays true, on the strip and on the board.
-  setInterval(() => (stamp(), drawBoard()), 30000);
+  setInterval(() => {
+    if (document.hidden || document.documentElement.classList.contains('paused')) return;
+    stamp();
+    drawBoard();
+  }, 30000);
 
   // What was typed in the last moment is kept before the app quits.
   function flush() {
@@ -5495,7 +5499,6 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   }
   let chipTimer = 0;
   shBtn.addEventListener('click', () => (sheetEl ? closeSheet() : openSheet()));
-  setInterval(() => sync && paintShare(), 10000);
   addEventListener('online', () => paintShare());
   addEventListener('offline', () => paintShare());
   new ResizeObserver(() => {

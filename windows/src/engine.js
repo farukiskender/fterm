@@ -2057,12 +2057,14 @@ class RadarEngine {
       this.pollOthers();
       this.publishState();
     });
-    this.every(3, () => this.pollProcesses());
+    this.every(3, () => {
+      if (this.sessions.size > 0 || this.checking.size > 0) this.pollProcesses();
+    });
     this.every(60, () => {
       this.maybeNewDay();
       this.startWatch();
     });
-    this.every(120, () => this.scanHistory(false));
+    this.every(300, () => this.scanHistory(false));
     this.every(60, () => {
       this.refreshCodexUsage();
       this.refreshAgyUsage();

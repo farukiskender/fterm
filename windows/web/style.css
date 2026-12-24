@@ -531,7 +531,8 @@ body::after {
 }
 
 /* The app pauses every animation while the dashboard can't be seen (covered, minimized, hidden). */
-html.paused *, html.paused *::before, html.paused *::after { animation-play-state: paused !important; }
+html.paused *, html.paused *::before, html.paused *::after,
+html.covered #chats *, html.covered #mapwrap *, html.covered #right *, html.covered #bottom *, html.covered #ticker * { animation-play-state: paused !important; }
 /* Behind a chat window (or another app) the dashboard is in the corner of your eye: its decorations rest, as the map draws
    less (orbit QUALITY). The signals go on: a session running or waiting, an alarm, a station live. */
 html.behind #marquee, html.behind .panel > header::after,

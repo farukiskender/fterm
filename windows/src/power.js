@@ -64,9 +64,10 @@ function createPowerSaver({ settings, onBattery = () => false, onChange = () => 
 
   // The PC went on battery or back on the adapter, or a reading came: on by itself, or not.
   function update() {
-    battery = onBattery() ? charge : null;
+    const bat = onBattery();
+    battery = bat ? charge : null;
     lowPower = saver;
-    const low = lowPower || (battery !== null && battery < THRESHOLD);
+    const low = bat || lowPower || (battery !== null && battery < THRESHOLD);
     if (!low) dismissed = false;
     automatic = auto && low && !dismissed;
     changed();

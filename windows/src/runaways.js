@@ -488,8 +488,13 @@ function createRunaways({ onChange, onRead, onPower, onDone }) {
       waiting.push(...forNext.splice(0));
       ps.stdin.write(`${wanted.join(',')}${wantNames ? ';n' : ''}\n`);
     };
-    // Every few seconds, unless one is on its way already (it serves as this one).
-    timer = setInterval(() => !inFlight && ask(), EVERY);
+    // Every few seconds, backing off automatically when no sampler asks or during idle ticks.
+    let idleTick = 0;
+    timer = setInterval(() => {
+      if (inFlight) return;
+      if (global.__ftermSlowPoll && (++idleTick % 4) !== 0) return;
+      ask();
+    }, EVERY);
     ask();
     // It shouldn't end; if it does, it starts again in a while.
     ps.on('exit', () => {

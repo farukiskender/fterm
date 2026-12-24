@@ -294,7 +294,7 @@
   // else a band asks.
   // Not while the question is up: what it asks about stays as it was until it's answered.
   setInterval(async () => {
-    if (!S || askOpen || S.phase !== 'editor' || !S.rel || S.banner) return;
+    if (document.hidden || !S || askOpen || S.phase !== 'editor' || !S.rel || S.banner) return;
     const rel = S.rel;
     const now = await ask({ type: 'modified', rel }).catch(() => undefined);
     if (!S || askOpen || S.rel !== rel || now === undefined) return;
