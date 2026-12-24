@@ -1,3 +1,10 @@
+!macro customHeader
+  !define MUI_WELCOMEPAGE_TITLE "F-Term Setup"
+  !define MUI_WELCOMEPAGE_TEXT "F-Term — AI Terminal, VSC Mode & Workspace HUD for Windows.$\r$\nBuilt on Orbiterm (orbiterm.dev).$\r$\n$\r$\nWeb: https://farukiskender.com.tr$\r$\nGitHub: https://github.com/farukiskender/fterm"
+  !define MUI_FINISHPAGE_LINK "farukiskender.com.tr — F-Term & Projects"
+  !define MUI_FINISHPAGE_LINK_LOCATION "https://farukiskender.com.tr"
+!macroend
+
 ; Uninstalling ends the session host (src/host.cs) and removes its program: it runs from outside the app's folder, so
 ; that an update's installer leaves it and its chats running. Taking the app away takes them too; the uninstall an
 ; update makes of the old version doesn't.

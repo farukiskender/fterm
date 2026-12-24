@@ -145,7 +145,7 @@ window.Settings = (() => {
     const claude =
       // The accounts group (claude-accounts.js fills it, in the Mac app: the accounts bridge).
       (window.ClaudeAcct && window.webkit?.messageHandlers?.claudeAccounts ? '<div class="ca-mount"></div>' : '') +
-      group('claude can use orbiterm',
+      group('claude can use f-term',
         row('let Claude use my chats', { cls: 'mcp-note', text: '…' },
           `<span class="lb-seg ui-seg st-mcp-mode">${MCP_MODES.map(([m, n]) => `<button type="button" data-mode="${m}">${n}</button>`).join('')}</span>`)) +
       `<div class="st-mcp-more" hidden>` +
@@ -192,13 +192,14 @@ window.Settings = (() => {
         ? group('notes and AI',
             row('what AI can do with my notes', { cls: 'na-note', text: '…' },
               '<span class="lb-seg ui-seg st-notesai"><button type="button" data-mode="off">Off</button><button type="button" data-mode="read">Read</button><button type="button" data-mode="write">Read and edit</button></span>')) +
-          '<p class="st-note">Shared notes are stored on Orbiterm\u2019s server, encrypted.</p>' +
+          '<p class="st-note">Notes are stored locally on this PC.</p>' +
           '<p class="st-note">Hide a note from AI or connect Claude Desktop from <button type="button" class="st-ln st-nai-open">Notes \u203a AI</button></p>'
         : '') +
-      // What Orbiterm stores and the rules, in writing (orbiterm.dev; the Privacy Notice and the Terms), and where to ask.
-      '<p class="st-note"><a class="st-ln" href="https://orbiterm.dev/privacy/" target="_blank" rel="noopener noreferrer">Privacy Notice</a> \u00b7 ' +
-      '<a class="st-ln" href="https://orbiterm.dev/terms/" target="_blank" rel="noopener noreferrer">Terms of Use</a> \u00b7 ' +
-      'Data requests: <a class="st-ln" href="mailto:privacy@orbiterm.dev">privacy@orbiterm.dev</a></p>';
+      (hasSocialPriv
+        ? '<p class="st-note"><a class="st-ln" href="https://orbiterm.dev/privacy/" target="_blank" rel="noopener noreferrer">Privacy Notice</a> \u00b7 ' +
+          '<a class="st-ln" href="https://orbiterm.dev/terms/" target="_blank" rel="noopener noreferrer">Terms of Use</a> \u00b7 ' +
+          'Data requests: <a class="st-ln" href="mailto:privacy@orbiterm.dev">privacy@orbiterm.dev</a></p>'
+        : '');
 
     const general =
       // The fun layer's announcements (community.js): one switch for what you hear of others, where people look to turn

@@ -1,7 +1,7 @@
 {
   "name": "faruks-workspaces",
   "productName": "Faruk Workspaces",
-  "version": "0.28.9",
+  "version": "0.29.0",
   "description": "A HUD for running many Claude Code sessions: every session on a live orbit map, each chat in its own window",
   "author": "atalay karahan",
   "license": "SEE LICENSE IN ../LICENSE",
@@ -36,8 +36,8 @@
   },
   "build": {
     "appId": "com.faruk.workspaces",
-    "productName": "Faruk Workspaces",
-    "artifactName": "Faruks-Workspaces-Setup-${version}.${ext}",
+    "productName": "F-Term",
+    "artifactName": "F-Term-Setup-${version}.${ext}",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -79,13 +79,18 @@
       "icon": "build/icon.png"
     },
     "nsis": {
-      "oneClick": true,
+      "oneClick": false,
       "perMachine": false,
-      "shortcutName": "fterm"
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "F-Term",
+      "uninstallDisplayName": "F-Term",
+      "include": "build/installer.nsh"
     },
     "publish": {
       "provider": "generic",
-      "url": "https://github.com/atalaykarahan/orbiterm-releases/releases/download/windows"
+      "url": "https://github.com/farukiskender/fterm/releases/latest/download"
     },
     "electronFuses": {
       "runAsNode": false,

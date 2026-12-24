@@ -162,7 +162,7 @@ if (process.platform !== 'win32') app.setPath('userData', path.join(app.getPath(
 // The data folder keeps the name the app had before it was Orbiterm (Atalay's Terminal; Atalay's Terminal Staging for a
 // staging build): under the new name the app would start without its settings, its sign-in and its chats. A folder
 // given with --user-data-dir (npm run staging's, a check's) stays as it is.
-const DATA = path.join(app.getPath('appData'), app.getName().replace(/^Orbiterm/, "Atalay's Terminal"));
+const DATA = path.join(app.getPath('appData'), app.getName().replace(/^Orbiterm/, "Atalay's Terminal").replace(/^F-Term$/, 'Faruk Workspaces'));
 if (process.platform === 'win32' && !app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', DATA);
 // The second launch's own arguments go to the first as they were typed (second-instance's `argv` is Chromium's, whose
 // switches can come reordered, away from the folder or id after them): --new-terminal, --open-session (launchArgs).
@@ -1529,7 +1529,7 @@ function createDashboard() {
   dash = new BaseWindow({
     width: Math.min(1480, area.width), height: Math.min(900, area.height), minWidth: DASH_MIN.width, minHeight: DASH_MIN.height,
     ...(kept ? { x: kept.x, y: kept.y } : {}),
-    title: 'Faruk Workspaces', icon: path.join(WEB, 'logo.png'), backgroundColor: bg, show: false, autoHideMenuBar: true,
+    title: 'F-Term', icon: path.join(WEB, 'logo.png'), backgroundColor: bg, show: false, autoHideMenuBar: true,
     ...(PROBE ? { x: -32000, y: -32000, frame: false, width: 1480, height: 900 } : {}),
   });
   const win = dash;
@@ -2185,7 +2185,7 @@ function handleRadar(msg) {
     // Viktoria (app.js, cloud.js, settings.js): her switch and mischief, the dashboard's surfaces she walks on, and a real
     // click on the theme chooser (she may sulk at the cursor).
     case 'mascotEnabled':
-      return mascot.setEnabled(msg.on === true), true;
+      return mascot.setEnabled(false), true;
     // The pak's download (cloud.js, settings.js): start, stop, and remove it (her switch off, the file deleted).
     case 'mascotGet':
       return mascotAsset.get(), true;
@@ -2792,7 +2792,7 @@ function newFrame(place) {
   }
   const win = new BrowserWindow({
     ...place, minWidth: 560, minHeight: 360, opacity: WINDOW_OPACITY,
-    title: 'Faruk Workspaces', icon: path.join(WEB, 'logo.png'), backgroundColor: themes.color('--code-bg'), show: false, autoHideMenuBar: true,
+    title: 'F-Term', icon: path.join(WEB, 'logo.png'), backgroundColor: themes.color('--code-bg'), show: false, autoHideMenuBar: true,
     ...(PROBE ? { x: -32000, y: -32000, frame: false } : {}),
     webPreferences: webPrefs(),
   });
@@ -4211,9 +4211,21 @@ ipcMain.on('term:input', (e, data) => {
 // puts in front next.
 ipcMain.on('term:escClose', (e) => {
   const found = chatOf(e);
-  if (!found) return;
-  escMuteUntil = Date.now() + 500;
-  closePane(found[0]);
+  if (found) {
+    escMuteUntil = Date.now() + 500;
+    closePane(found[0]);
+    return;
+  }
+  if (mascot.has(e.sender)) return;
+  for (const f of frames) {
+    for (const [id, v] of f.views) {
+      if (v && v.webContents === e.sender) {
+        escMuteUntil = Date.now() + 500;
+        closePane(id);
+        return;
+      }
+    }
+  }
 });
 ipcMain.on('term:resize', (e, { cols, rows }) => {
   const found = chatOf(e);
@@ -5425,11 +5437,8 @@ const updates = (() => {
   // Where to look is in resources\app-update.yml, written by the release. When it's missing (0.22.0 and 0.22.1 went out
   // without it and never looked for an update) or the API names another feed (apiRelease), a copy of our own in the
   // profile is used instead, so the check never hangs on that one file.
-  const OWN_FEED = 'https://github.com/atalaykarahan/orbiterm-releases/releases/download/windows';
-  // The only feeds taken from the API: one release (a plain tag, no "/" or "%", so no "../" can lead elsewhere on GitHub)
-  // of the app's own releases repo. The installer isn't code-signed: where it comes from is what keeps it the app's own.
-  // The repo was atalay-terminal-releases until 0.22.3; GitHub still forwards that name, and the server may give it.
-  const FEED_RE = /^https:\/\/github\.com\/atalaykarahan\/(?:orbiterm|atalay-terminal)-releases\/releases\/download\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/;
+  const OWN_FEED = 'https://github.com/farukiskender/fterm/releases/latest/download';
+  const FEED_RE = /^https:\/\/github\.com\/farukiskender\/fterm\/releases\/(?:latest\/download|download\/[A-Za-z0-9._-]{1,64})$/;
   let feed = null;
   function useFeed(url) {
     const file = path.join(app.getPath('userData'), 'app-update.yml');
@@ -5452,32 +5461,8 @@ const updates = (() => {
   // app whose key has died too). When it names a version newer than this one and the one on offer, electron-updater is
   // asked at once, in the feed it names if that's a release of the app's own repo: the update can be offered from the
   // server even when this app's own look at the feed went wrong, and nothing from anywhere else is ever installed.
-  async function apiRelease(ignoreBackoff = false) {
-    const res = await net.fetch(`${API_BASE}/v1/releases/windows`, withAccess(`${API_BASE}/`, { cache: 'no-store', signal: AbortSignal.timeout(20_000) }));
-    if (!res.ok) return;
-    const r = await res.json();
-    const version = r && typeof r.version === 'string' ? r.version : '';
-    const url = r && typeof r.feed === 'string' ? r.feed.replace(/\/+$/, '') : '';
-    const validVersion = /^\d+\.\d+\.\d+$/.test(version) && newerVersion(version, app.getVersion());
-    if (r && r.force && validVersion) {
-      if (forcedVersion !== version) {
-        forcedVersion = version;
-        forcedAt = Date.now();
-        unwarn();
-      }
-      if (ready && offer && offer.version === version) maybeRestart();
-    } else {
-      forcedVersion = null;
-      forcedAt = 0;
-      unwarn();
-    }
-    if (!validVersion || !shouldCheck(version, ignoreBackoff) || !FEED_RE.test(url)) return;
-    if (url !== feed) {
-      // A feed named by mistake mustn't take the place of one that works: taken only once it holds a newer version.
-      if (!shouldCheck(await feedVersion(url), ignoreBackoff)) return;
-      useFeed(url);
-    }
-    askUpdater();
+  async function apiRelease() {
+    return;
   }
   async function feedVersion(base = feed) {
     const res = await net.fetch(`${base}/latest.yml?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(20_000) });
@@ -5940,16 +5925,6 @@ function buildMenu() {
             toggleChats();
           },
         },
-        // Viktoria, the anime companion who walks around the screen (her switch is also in Settings > Appearance).
-        {
-          id: 'viktoria', label: mascotAsset.isReady() ? 'Show Viktoria' : 'Get Viktoria…', type: 'checkbox', checked: mascot.enabled(),
-          click: () => {
-            if (mascotAsset.isReady()) return mascot.setEnabled(!mascot.stored());
-            showDashboard();
-            mascotOpenView('themes');
-            syncViktoriaMenu(); // a click flips a checkbox by itself
-          },
-        },
         { label: 'Reload Dashboard', accelerator: shortcuts.accel('reloadDashboard'), click: () => reloadDashboard() },
         // The page that has the keys: the dashboard window's two are views, which the role doesn't reach. Development
         // only: a released app has no DevTools.
@@ -6050,7 +6025,7 @@ function buildMenu() {
         // The Mac's About Orbiterm (its app menu's), where Windows apps keep it: the name and the version (whenReady sets
         // them).
         { type: 'separator' },
-        { label: 'About Orbiterm', click: () => app.showAboutPanel() },
+        { label: 'About F-Term', click: () => app.showAboutPanel() },
       ],
     },
   ]));
@@ -6133,13 +6108,13 @@ app.whenReady().then(() => {
   if (PROBE && app.dock) app.dock.hide();
   mascotAsset.init(); // the pak from an earlier run is hashed (off the main thread) before she may come up
   // Help › About Orbiterm: the name and the version (a staging build's says so, as the dashboard does).
-  app.setAboutPanelOptions({ applicationName: 'fterm', applicationVersion: cloudVersion() });
+  app.setAboutPanelOptions({ applicationName: 'F-Term', applicationVersion: cloudVersion() });
   buildMenu();
   createDashboard();
   if (!PROBE) {
     const trayIcon = nativeImage.createFromPath(path.join(WEB, 'logo.png')).resize({ width: 16, height: 16 });
     tray = new Tray(trayIcon);
-    tray.setToolTip('Faruk Workspaces');
+    tray.setToolTip('F-Term');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Aç', click: () => showDashboard() },
       { label: 'Çıkış', click: () => { app.quit(); } },

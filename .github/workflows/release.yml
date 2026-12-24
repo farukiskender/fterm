@@ -1,0 +1,53 @@
+name: Build and Release F-Term
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'windows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: windows/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Windows NSIS installer
+        run: npx electron-builder --win --publish never
+
+      - name: Read version
+        id: pkg
+        shell: pwsh
+        run: |
+          $v = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.pkg.outputs.version }}
+          name: F-Term v${{ steps.pkg.outputs.version }}
+          make_latest: true
+          files: |
+            windows/dist/F-Term-Setup-${{ steps.pkg.outputs.version }}.exe
+            windows/dist/F-Term-Setup-${{ steps.pkg.outputs.version }}.exe.blockmap
+            windows/dist/latest.yml

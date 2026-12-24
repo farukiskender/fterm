@@ -441,45 +441,8 @@
     return [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', key].filter(Boolean).join('+');
   };
   let lastWordDelAt = 0;
-  let smartEscPending = null;
-  let smartEscRaf = 0;
-  const screenMeta = () => {
-    const b = term.buffer.active;
-    return `${b.type}|${b.cursorX}|${b.cursorY}`;
-  };
-  const screenSnapshot = () => {
-    try {
-      const b = term.buffer.active;
-      const start = b.baseY;
-      const end = Math.min(b.length - 1, start + term.rows - 1);
-      const lines = [];
-      for (let y = start; y <= end; y++) {
-        const l = b.getLine(y);
-        lines.push(l ? l.translateToString(true) : '');
-      }
-      return `${b.type}|${b.cursorX}|${b.cursorY}|${lines.join('\n')}`;
-    } catch {
-      return '';
-    }
-  };
-  const cancelSmartEsc = () => {
-    if (!smartEscPending) return;
-    clearTimeout(smartEscPending.timer);
-    if (smartEscRaf) { cancelAnimationFrame(smartEscRaf); smartEscRaf = 0; }
-    smartEscPending = null;
-  };
-  term.onWriteParsed(() => {
-    if (!smartEscPending) return;
-    if (screenMeta() !== smartEscPending.meta) { cancelSmartEsc(); return; }
-    if (smartEscRaf) return;
-    smartEscRaf = requestAnimationFrame(() => {
-      smartEscRaf = 0;
-      if (smartEscPending && screenSnapshot() !== smartEscPending.before) cancelSmartEsc();
-    });
-  });
-  const MODAL_HINT_RE = /\b(esc\s+(to\s+)?(close|cancel|exit|back|dismiss|quit|go\s+back)|press\s+esc|esc:\s*(close|back|exit|cancel)|enter\s+to\s+(select|confirm|save))\b|↑\/↓|↑↓/i;
-  const PLACEHOLDER_RE = /\(shift\+tab to cycle\)$|^Try\s+"|^Type\s+|^Ask\s+|^Message\s+|^Send\s+/i;
-  const isAtEmptyAiPrompt = () => {
+  const MODAL_HINT_RE = /\b(esc\s+(to\s+)?(close|exit|back|dismiss|go\s+back)|esc:\s*(close|back|exit)|enter\s+to\s+(select|confirm|save))\b/i;
+  const hasTuiModal = () => {
     try {
       const b = term.buffer.active;
       const bottom = b.baseY + term.rows - 1;
@@ -489,64 +452,37 @@
         const l = b.getLine(y);
         if (l) footer += l.translateToString(true) + '\n';
       }
-      if (MODAL_HINT_RE.test(footer)) return false;
-      const scanTop = Math.max(b.baseY, bottom - 15);
-      for (let y = bottom; y >= scanTop; y--) {
-        const l = b.getLine(y);
-        const raw = l ? l.translateToString(true) : '';
-        const chars = [...raw];
-        let lead = 0;
-        while (lead < chars.length && (chars[lead] === ' ' || PROMPT_BOX.includes(chars[lead]))) lead++;
-        if (lead >= chars.length) continue;
-        const mark = chars[lead];
-        if (!'>❯›!→'.includes(mark)) continue;
-        if (mark === '!') return false;
-        let rest = chars.slice(lead + 1).join('').trim();
-        while (rest && PROMPT_BOX.includes(rest[rest.length - 1])) rest = rest.slice(0, -1).trim();
-        const cursorOnLine = b.baseY + b.cursorY === y;
-        if (cursorOnLine && b.cursorX > lead + 2) return false;
-        return !rest || PLACEHOLDER_RE.test(rest);
-      }
-      return false;
+      return MODAL_HINT_RE.test(footer);
     } catch {
       return false;
     }
   };
   const triggerSmartEsc = () => {
+    if (!findEl.hidden) {
+      closeFind();
+      return;
+    }
+    if (keys.escClose || (info && info.status === 'ended')) {
+      atl.send('term:escClose');
+      return;
+    }
+    // Never forward Esc to the PTY while an AI session is busy/waiting (would abort the running turn/action).
     if (info && (info.status === 'busy' || info.status === 'waiting')) {
-      cancelSmartEsc();
-      term.input('\x1b', true);
-      return;
-    }
-    if (info && info.status === 'ended') {
-      cancelSmartEsc();
       atl.send('term:escClose');
       return;
     }
-    // Idle at empty AI prompt (no modal/menu open): close immediately without sending Esc to PTY
-    // so AI CLI double-Esc listeners (e.g. agy rewind hint) do not redraw and block closing.
-    if (isAtEmptyAiPrompt()) {
-      cancelSmartEsc();
-      atl.send('term:escClose');
-      return;
-    }
-    // Plain shell full-screen TUI (vim/less/htop): always forward Esc.
+    // Plain shell full-screen TUI (vim/less/htop): forward Esc to the TUI.
     if (!aiOn() && term.buffer.active.type === 'alternate') {
-      cancelSmartEsc();
       term.input('\x1b', true);
       return;
     }
-    const before = smartEscPending ? smartEscPending.before : screenSnapshot();
-    const meta = smartEscPending ? smartEscPending.meta : screenMeta();
-    cancelSmartEsc();
-    term.input('\x1b', true);
-    const pending = { before, meta, timer: null };
-    pending.timer = setTimeout(() => {
-      if (smartEscPending !== pending) return;
-      smartEscPending = null;
-      if (screenSnapshot() === pending.before) atl.send('term:escClose');
-    }, 220);
-    smartEscPending = pending;
+    // Idle AI with an explicit interactive TUI modal/menu open (e.g. /model, /config): dismiss the modal first.
+    if (aiOn() && info && info.status === 'idle' && hasTuiModal()) {
+      term.input('\x1b', true);
+      return;
+    }
+    // Default: close/hide the terminal window without sending \x1b to the PTY.
+    atl.send('term:escClose');
   };
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
@@ -572,19 +508,16 @@
     // terminal itself has the keys, which is when the swap acts. A plain Esc hides the window as the close keys do,
     // whatever runs here (held, it only hides once); the close keys type a real Esc instead, as the Esc key would. An
     // IME's Esc comes as "Process", never as Escape.
-    const plainEsc = e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
+    const plainEsc = e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && !e.isComposing;
     if (plainEsc) {
-      if (e.repeat) {
-        e.preventDefault();
-        return false;
-      }
-      // Smart Esc: send Esc to PTY; if visible screen/cursor/buffer changes within 250ms, keep open; else close terminal.
       e.preventDefault();
-      lastEsc = -1;
-      triggerSmartEsc();
+      e.stopPropagation();
+      if (!e.repeat) {
+        lastEsc = -1;
+        triggerSmartEsc();
+      }
       return false;
     }
-    cancelSmartEsc();
     if (keys.escClose && combo && combo === keys.closePane) {
       e.preventDefault();
       if (!agyRewind()) term.input('\x1b', true);
@@ -619,11 +552,14 @@
     return k !== 'v';
   });
   window.addEventListener('keydown', (e) => {
-    if (e.defaultPrevented || e.repeat || e.key !== 'Escape' || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+    if (e.defaultPrevented || e.repeat || e.isComposing || e.key !== 'Escape' || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
     if (!findEl.hidden) { e.preventDefault(); closeFind(); return; }
+    const envEl = document.getElementById('env');
+    if (envEl && !envEl.hidden) return;
     const tag = (e.target && e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
     e.preventDefault();
+    e.stopPropagation();
     triggerSmartEsc();
   });
   const writeQueue = [];

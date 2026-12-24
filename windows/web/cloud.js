@@ -3051,14 +3051,7 @@ window.Cloud = (() => {
   };
   const mascotPost = (msg) => window.webkit?.messageHandlers?.radar?.postMessage(msg);
   function mascotRow() {
-    const on = mascotIsOn();
-    return (
-      '<div class="th-mascot"><div class="th-mas-main"><span class="th-mas-l"><b>Viktoria</b><small>An anime companion who walks around your screen</small></span>' +
-      `${masSlotHTML()}<button type="button" class="hk-sw th-mas-sw mas-when-ready${on ? ' on' : ''}" role="switch" aria-checked="${on}" title="Show Viktoria"${masReady() ? '' : ' hidden'}><i></i></button></div>` +
-      `<div class="th-mas-more"${on ? '' : ' hidden'}><span class="th-mas-l"><b>Mischief</b><small>How often Viktoria clicks around and wanders</small></span>` +
-      `<span class="lb-seg ui-seg th-mischief">${MISCHIEF_NAMES.map((n, i) => `<button type="button" data-level="${i}" class="${i === mascotLevel() ? 'on' : ''}">${n}</button>`).join('')}</span>` +
-      `<small class="th-mas-credit">Model: Mei Sakuraniwa © ProjectCorelinjp</small></div></div>`
-    );
+    return '';
   }
   function mascotPaint() {
     const on = mascotIsOn();
@@ -3073,35 +3066,7 @@ window.Cloud = (() => {
   window.addEventListener('mascotchange', mascotPaint);
   window.addEventListener('mascotasset', mascotPaint);
   document.addEventListener('click', (e) => {
-    // The download's buttons (here and in Settings > Appearance): native does the work and reports back; the page
-    // shows the next state at once.
-    const asset = (state, msg) => {
-      window.__mascotAsset = { state, got: 0, total: 0 };
-      window.dispatchEvent(new Event('mascotasset'));
-      mascotPost({ type: msg });
-    };
-    if (e.target.closest?.('.mas-go')) return asset('downloading', 'mascotGet');
-    if (e.target.closest?.('.mas-x')) return asset('none', 'mascotCancel');
-    if (e.target.closest?.('.mas-remove')) {
-      window.__mascotEnabled = false;
-      masFocusRoot = e.target.closest('.st-group');
-      asset('none', 'mascotRemove');
-      window.dispatchEvent(new Event('mascotchange'));
-      return;
-    }
-    if (e.target.closest?.('.th-mas-sw')) {
-      const on = !mascotIsOn();
-      window.__mascotEnabled = on;
-      window.dispatchEvent(new Event('mascotchange'));
-      mascotPost({ type: 'mascotEnabled', on });
-      return;
-    }
-    const b = e.target.closest?.('.th-mischief button[data-level]');
-    if (!b) return;
-    const level = Number(b.dataset.level);
-    window.__mascotMischief = level;
-    window.dispatchEvent(new Event('mascotchange'));
-    mascotPost({ type: 'mascotMischief', level });
+    if (e.target.closest?.('.mas-go, .mas-x, .mas-remove, .th-mas-sw, .th-mischief button[data-level]')) return;
   });
 
   function themeCard(t, kept) {
