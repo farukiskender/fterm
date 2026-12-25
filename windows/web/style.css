@@ -544,11 +544,16 @@ html.power-save .panel > header::after,
 html.power-save #activity .vs-ab.vs-ab-foot::before,
 html.power-save .sq.run,
 html.power-save .ln .st.run { animation-play-state: paused !important; }
-/* Ultra Power Save (UPS): kill GPU backdrop-filter blurs, all CSS animations, and pause Orbit canvas */
+/* Ultra Power Save (UPS): kill GPU backdrop-filter blurs, continuous CSS animations, and pause Orbit canvas.
+   Use 0.001ms single-iteration animations instead of animation-play-state: paused so entrance animations (Settings/modals
+   .crt-on, popovers slidein, cards) snap immediately to their visible end state instead of freezing at opacity: 0. */
 html.power-ultra *, html.power-ultra *::before, html.power-ultra *::after {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
-  animation-play-state: paused !important;
+  animation-duration: 0.001ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
 }
 html.power-ultra #space { opacity: 0.06; pointer-events: none; }
 html.power-ultra #mapwrap::after {

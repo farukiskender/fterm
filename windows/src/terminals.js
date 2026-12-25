@@ -225,13 +225,16 @@ function createTerminals({ onData, onExit, host, extraPath }) {
      * "cursor-agent": a saved conversation of theirs, resumed); without, it's a plain terminal. `title` goes with it, for
      * its window after a restart. Known at once (`has`); its process a moment later.
      */
-    spawn({ id, cwd, claudeArgs, cols = 100, rows = 30, title, account }) {
+    spawn({ id, cwd, claudeArgs, runCommand, cols = 100, rows = 30, title, account }) {
       const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
       const isClaude = !!claudeArgs && !['agy', 'codex', 'cursor-agent'].includes(claudeArgs[0]);
       const cmdParts = claudeArgs ? (isClaude ? ['claude', ...claudeArgs] : claudeArgs) : null;
       // `account`: { id, dir } of another Claude account (dir null: the default one).
       const accountDir = account && account.dir ? account.dir : null;
-      const args = cmdParts ? shell.run((isClaude ? accountPrefix(accountDir) : '') + cmdParts.map((a, i) => (i ? quote(a) : a)).join(' ')) : shell.args;
+      const runStr = cmdParts
+        ? (isClaude ? accountPrefix(accountDir) : '') + cmdParts.map((a, i) => (i ? quote(a) : a)).join(' ')
+        : (typeof runCommand === 'string' && runCommand.trim() ? runCommand.trim() : null);
+      const args = runStr ? shell.run(runStr) : shell.args;
       const t = { cwd: dir, claude: !!claudeArgs, title, pid: null, startedAt: Date.now(), lastIO: Date.now(), pty: null, account: account ? account.id : null, accountDir, cols, rows };
       all.set(id, t);
       return ready.then(async () => {

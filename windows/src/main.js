@@ -2599,18 +2599,66 @@ ipcMain.on('term:acctNote', (e, q) => {
  * always wins, also over a guess made before it came; until then a new chat takes the first live session in its folder.
  * A chat that outlived the last launch waits for the engine: the guess could take another chat in the same folder.
  */
+function aiToolKey(s) {
+  if (!s) return null;
+  if (!s.ai) return 'claude';
+  const name = String(s.name || '');
+  if (/antigravity|agy/i.test(name)) return 'antigravity';
+  if (/codex/i.test(name)) return 'codex';
+  if (/cursor/i.test(name)) return 'cursor';
+  return null;
+}
+function resumeArgsFor(tool, sid) {
+  if (!tool || !sid) return null;
+  if (tool === 'antigravity') return ['agy', '--conversation', sid];
+  if (tool === 'codex') return ['codex', 'resume', sid];
+  if (tool === 'cursor') return ['cursor-agent', '--resume', sid];
+  if (tool === 'claude') return ['--resume', sid];
+  return null;
+}
 function matchChats() {
   const live = engine.live();
+  let changed = false;
   for (const s of live) {
     const c = !s.ai && s.tab && chats.get(s.tab);
     if (!c || c.sessionId === s.sessionId) continue;
     // A session the engine places in this window too keeps it (a Claude started inside the chat's Claude doesn't take
     // its window); a guess gives way, and a /resume in the same Claude process (same pid) switches to the new session.
-    const cur = live.find((x) => x.sessionId === c.sessionId && x.tab === s.tab);
-    if (!cur || (s.pid && cur.pid === s.pid)) c.sessionId = s.sessionId;
+    const cur = live.find((x) => !x.ai && x.sessionId === c.sessionId && x.tab === s.tab);
+    if (!cur || (s.pid && cur.pid === s.pid)) {
+      c.sessionId = s.sessionId;
+      c.tool = 'claude';
+      c.convId = null;
+      if (s.cwd) c.liveCwd = s.cwd;
+      if (s.title) c.liveTitle = s.title;
+      changed = true;
+    }
+  }
+  // Track Antigravity, Codex and Cursor conversations running inside our terminals so reboot restore & undo close resume them.
+  for (const s of live) {
+    if (!s.ai || !s.tab || !s.convId) continue;
+    const c = chats.get(s.tab);
+    if (!c) continue;
+    const hasLiveClaude = live.some((x) => !x.ai && x.tab === s.tab);
+    if (hasLiveClaude) continue;
+    const tool = aiToolKey(s);
+    if (!tool) continue;
+    if (c.sessionId !== s.convId || c.tool !== tool || c.convId !== s.convId) {
+      c.sessionId = s.convId;
+      c.convId = s.convId;
+      c.tool = tool;
+      changed = true;
+    }
+    if (s.cwd) c.liveCwd = s.cwd;
+    if (s.title) c.liveTitle = s.title;
   }
   for (const [id, c] of chats) {
-    if (!c.claude && c.sessionId && !live.some((x) => x.sessionId === c.sessionId && x.tab === id)) c.sessionId = null;
+    if (!c.claude && c.sessionId && !live.some((x) => x.tab === id && (x.ai ? x.convId === c.sessionId : x.sessionId === c.sessionId))) {
+      c.sessionId = null;
+      c.convId = null;
+      c.tool = null;
+      changed = true;
+    }
   }
   const taken = new Set([...chats.values()].map((c) => c.sessionId).filter(Boolean));
   for (const c of chats.values()) {
@@ -2618,9 +2666,14 @@ function matchChats() {
     const s = live.find((x) => !x.ai && !taken.has(x.sessionId) && samePath(x.cwd, c.cwd));
     if (s) {
       c.sessionId = s.sessionId;
+      c.tool = 'claude';
+      if (s.cwd) c.liveCwd = s.cwd;
+      if (s.title) c.liveTitle = s.title;
       taken.add(s.sessionId);
+      changed = true;
     }
   }
+  if (changed) saveOpenChats();
 }
 const samePath = (a, b) => !!a && !!b && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
@@ -3743,28 +3796,52 @@ function showFrame(f, id, keepPlace = false) {
 // Which terminals share a window, as tabs and splits: settings.json's "terminalLayout", for the sessions the host keeps
 // (terminals.restore), which come back hidden in the same windows. Only windows of more than one; not before the last
 // launch's have been read back, nor while quitting.
-let layoutRestored = false, layoutTimer = null, openChatsTimer = null;
+let layoutRestored = false, layoutTimer = null, openChatsTimer = null, restoringOpen = 0;
 function saveOpenChats() {
-  if (!layoutRestored || quitting || openChatsTimer) return;
+  if (!layoutRestored || quitting || openChatsTimer || restoringOpen > 0) return;
   openChatsTimer = setTimeout(() => !quitting && writeOpenChats(), 600);
 }
 function writeOpenChats() {
   clearTimeout(openChatsTimer);
   openChatsTimer = null;
+  if (restoringOpen > 0) return;
+  const liveList = engine.live();
+  const liveByTab = new Map();
+  for (const s of liveList) {
+    if (!s || !s.tab) continue;
+    const prev = liveByTab.get(s.tab);
+    // Prefer a Claude session or an AI session with a real convId.
+    if (!prev || (prev.ai && !s.ai) || (prev.ai && !prev.convId && s.convId)) liveByTab.set(s.tab, s);
+  }
   const seen = new Set();
   const list = [];
   for (const [id, c] of chats) {
-    if (!c || !c.cwd) continue;
-    const dedup = c.sessionId || id;
+    if (!c) continue;
+    const live = liveByTab.get(id) || null;
+    const sid = live
+      ? (live.ai ? (live.convId || null) : (live.sessionId || null))
+      : (c.convId || (c.sessionId && !String(c.sessionId).startsWith('ai:') ? c.sessionId : null));
+    const tool = (live && aiToolKey(live))
+      || c.tool
+      || (sid ? engine.sessionTool(sid) : null)
+      || (Array.isArray(c.claudeArgs)
+        ? (c.claudeArgs[0] === 'agy' ? 'antigravity' : c.claudeArgs[0] === 'codex' ? 'codex' : c.claudeArgs[0] === 'cursor-agent' ? 'cursor' : 'claude')
+        : (c.claude ? 'claude' : null));
+    const cwd = (live && live.cwd) || c.liveCwd || c.cwd || (sid ? engine.sessionCwd(sid) : null);
+    if (!cwd) continue;
+    const dedup = sid ? `${tool || 'x'}:${sid}` : id;
     if (seen.has(dedup)) continue;
     seen.add(dedup);
+    const title = (sid && chatlist.title(sid)) || (live && live.title) || c.liveTitle || c.title || path.basename(cwd);
+    const claudeArgs = (sid && tool) ? resumeArgsFor(tool, sid) : (Array.isArray(c.claudeArgs) ? c.claudeArgs : null);
     list.push({
       id,
-      sessionId: c.sessionId || null,
-      cwd: c.cwd,
-      claude: !!c.claude,
-      claudeArgs: Array.isArray(c.claudeArgs) ? c.claudeArgs : null,
-      title: c.title || path.basename(c.cwd),
+      sessionId: sid || null,
+      tool: tool || null,
+      cwd,
+      claude: !!(c.claude || sid),
+      claudeArgs,
+      title,
       account: c.account || null,
       visible: !!(c.win && !c.win.isDestroyed() && c.win.isVisible()),
     });
@@ -3816,20 +3893,41 @@ function restoreWindows(found, read = true) {
   if (Array.isArray(savedOpen) && savedOpen.length) {
     const restoredIds = new Set(chats.keys());
     const restoredSids = new Set([...chats.values()].map((c) => c.sessionId).filter(Boolean));
-    const missing = savedOpen.filter((s) => s && !restoredIds.has(s.id) && !(s.sessionId && restoredSids.has(s.sessionId)));
-    missing.slice(0, 12).forEach((s, idx) => {
+    const missing = savedOpen.filter((s) => s && !restoredIds.has(s.id) && !(s.sessionId && restoredSids.has(s.sessionId))).slice(0, 12);
+    restoringOpen = missing.length;
+    missing.forEach((s, idx) => {
       setTimeout(() => {
-        if (quitting) return;
-        if (s.sessionId) {
-          openSession(s.sessionId, false);
-        } else if (s.cwd && fs.existsSync(s.cwd)) {
-          openChatWindow({
-            cwd: s.cwd,
-            claudeArgs: Array.isArray(s.claudeArgs) ? s.claudeArgs : null,
-            title: s.title || path.basename(s.cwd),
-            account: s.account && accounts.account(s.account) ? s.account : null,
-            show: s.visible !== false,
-          });
+        try {
+          if (quitting) return;
+          const acct = s.account && accounts.account(s.account) ? s.account : null;
+          if (s.sessionId) {
+            const tool = s.tool || engine.sessionTool(s.sessionId);
+            const resumeArgs = resumeArgsFor(tool, s.sessionId);
+            const resumeCwd = (s.cwd && fs.existsSync(s.cwd)) ? s.cwd : (engine.sessionCwd(s.sessionId) || null);
+            if (resumeArgs && resumeCwd && fs.existsSync(resumeCwd)) {
+              openChatWindow({
+                cwd: resumeCwd,
+                claudeArgs: resumeArgs,
+                sessionId: s.sessionId,
+                title: chatlist.title(s.sessionId) || s.title || path.basename(resumeCwd),
+                account: acct,
+                show: s.visible !== false,
+              });
+            } else {
+              openSession(s.sessionId, false);
+            }
+          } else if (s.cwd && fs.existsSync(s.cwd)) {
+            openChatWindow({
+              cwd: s.cwd,
+              claudeArgs: Array.isArray(s.claudeArgs) ? s.claudeArgs : null,
+              title: s.title || path.basename(s.cwd),
+              account: acct,
+              show: s.visible !== false,
+            });
+          }
+        } finally {
+          restoringOpen = Math.max(0, restoringOpen - 1);
+          if (restoringOpen === 0) saveOpenChats();
         }
       }, 250 + idx * 140);
     });
@@ -4178,13 +4276,7 @@ ipcMain.on('term:ready', (e, { cols, rows }) => {
     const pendingRun = c.runCommand;
     c.runCommand = null;
     terminals
-      .spawn({ id, cwd: c.cwd, claudeArgs: c.claudeArgs, cols, rows, title: c.title, account: spawnAccount(c) })
-      .then(() => {
-        if (!pendingRun) return;
-        setTimeout(() => {
-          if (terminals.has(id)) terminals.write(id, `${pendingRun}\r`);
-        }, 350);
-      })
+      .spawn({ id, cwd: c.cwd, claudeArgs: c.claudeArgs, runCommand: pendingRun, cols, rows, title: c.title, account: spawnAccount(c) })
       .catch((err) => send(c.page, 'term:data', `\r\n\x1b[31m${err.message}\x1b[0m\r\n`));
   }
   sendInfo(id, c);
@@ -5306,7 +5398,7 @@ const updates = (() => {
     }
     return false;
   };
-  const usable = false;
+  const usable = !!autoUpdater && app.isPackaged && !PROBE && !STAGING;
   // Settings' "right away", or this run started with --update (launchArgs; the Mac's installUpdatesRightAway): a
   // downloaded update goes in without waiting for the user to step away. Settings shows only its own switch.
   let rightAwayArg = process.argv.includes('--update');

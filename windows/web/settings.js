@@ -371,10 +371,20 @@ window.Settings = (() => {
         saveAgentPrefs();
       };
       agScript.oninput = () => {
+        if (agScript.value.trim() && agSel.value === 'none') {
+          agSel.value = 'custom';
+          syncScriptState();
+        }
         clearTimeout(saveAgTimer);
         saveAgTimer = setTimeout(saveAgentPrefs, 250);
       };
-      agScript.onchange = saveAgentPrefs;
+      agScript.onchange = () => {
+        if (agScript.value.trim() && agSel.value === 'none') {
+          agSel.value = 'custom';
+          syncScriptState();
+        }
+        saveAgentPrefs();
+      };
     }
     const th = page.querySelector('.st-theme');
     if (th) th.onclick = () => {

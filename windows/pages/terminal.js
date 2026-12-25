@@ -441,18 +441,24 @@
     return [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', key].filter(Boolean).join('+');
   };
   let lastWordDelAt = 0;
-  const MODAL_HINT_RE = /\b(esc\s+(to\s+)?(close|exit|back|dismiss|go\s+back)|esc:\s*(close|back|exit)|enter\s+to\s+(select|confirm|save))\b/i;
+  const MODAL_HINT_RE = /(\besc\s+(to\s+)?(close|exit|back|dismiss|cancel|return|quit|go\s+back)\b|\bpress\s+esc\b|\besc\s*[:·]\s*(close|back|exit|cancel|dismiss|quit)\b|\(\s*esc\s*\)|\benter\s+to\s+(select|confirm|save|toggle|apply)\b|\bspace\s+to\s+toggle\b|\btab\s+to\s+switch\b|[↑↓←→]\s*\/?\s*[↑↓←→]?\s+to\s+(navigate|move|switch|select))/i;
+  const MODAL_EXCLUDE_RE = /\b(esc\s+twice|double[\s-]esc|esc\s+to\s+interrupt)\b/i;
   const hasTuiModal = () => {
     try {
       const b = term.buffer.active;
+      const top = b.baseY;
       const bottom = b.baseY + term.rows - 1;
-      const footerTop = Math.max(b.baseY, bottom - 7);
-      let footer = '';
-      for (let y = footerTop; y <= bottom; y++) {
+      const lines = [];
+      for (let y = bottom; y >= top && lines.length < 18; y--) {
         const l = b.getLine(y);
-        if (l) footer += l.translateToString(true) + '\n';
+        const s = l ? l.translateToString(true).trim() : '';
+        if (s) lines.push(s);
       }
-      return MODAL_HINT_RE.test(footer);
+      if (!lines.length) return false;
+      const text = lines.join('\n');
+      // Strip normal prompt/streaming hints that mention Esc before checking modal hints.
+      const cleaned = text.replace(new RegExp(MODAL_EXCLUDE_RE.source, 'gi'), '');
+      return MODAL_HINT_RE.test(cleaned);
     } catch {
       return false;
     }
@@ -466,18 +472,18 @@
       atl.send('term:escClose');
       return;
     }
-    // Never forward Esc to the PTY while an AI session is busy/waiting (would abort the running turn/action).
-    if (info && (info.status === 'busy' || info.status === 'waiting')) {
+    // Never forward Esc to the PTY while an AI session is actively generating/busy (would interrupt the turn).
+    if (info && info.status === 'busy') {
       atl.send('term:escClose');
       return;
     }
-    // Plain shell full-screen TUI (vim/less/htop): forward Esc to the TUI.
+    // Plain shell full-screen alternate-buffer TUI (vim/less/htop): forward Esc to the TUI.
     if (!aiOn() && term.buffer.active.type === 'alternate') {
       term.input('\x1b', true);
       return;
     }
-    // Idle AI with an explicit interactive TUI modal/menu open (e.g. /model, /config): dismiss the modal first.
-    if (aiOn() && info && info.status === 'idle' && hasTuiModal()) {
+    // Interactive TUI modal/menu open (e.g. /usage, /settings, /model, /config, picker): dismiss modal first.
+    if (hasTuiModal()) {
       term.input('\x1b', true);
       return;
     }
