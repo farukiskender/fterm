@@ -174,6 +174,11 @@
 .np-tile:hover .np-del, .np-del:focus-visible { opacity: 1; }
 .np-del:hover { color: var(--red); }
 #notes-view .np-mini { overflow: hidden; padding: 8px 10px; font-size: 0.86em; line-height: 1.55; pointer-events: none; -webkit-mask-image: linear-gradient(to bottom, #000 80%, transparent); mask-image: linear-gradient(to bottom, #000 80%, transparent); }
+/* A shared note whose document is on its way (notes.js's skel): bars where its name and lines will be, in the tile's own size,
+   so nothing moves when its text comes. The light runs through them as it does through "is working" (np-shim). */
+.np-sk { display: block; height: 0.62em; margin: 0.5em 0 0.85em; border-radius: 4px; background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.07) 0%, rgba(var(--accent-rgb), 0.07) 35%, rgba(var(--accent-rgb), 0.18) 50%, rgba(var(--accent-rgb), 0.07) 65%, rgba(var(--accent-rgb), 0.07) 100%) 0 0 / 250% 100%; animation: np-shim 1.8s linear infinite; }
+.np-tile > header .np-sk-name { flex: none; width: 38%; height: 0.7em; margin: 0; }
+.np-sk-short { width: 55%; }
 .np-hollow { color: var(--dim2); }
 .np-newt { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; aspect-ratio: 1; border: 1px dashed var(--line); background: transparent; color: var(--dim); font: inherit; cursor: pointer; transition: border-color 0.2s, background 0.2s; }
 .np-newt b { color: var(--accent); font-size: 30px; font-weight: 400; line-height: 1; }
@@ -252,6 +257,18 @@ html.np-dragging, html.np-dragging * { cursor: grabbing !important; }
 .nb-text .lk:hover { text-decoration-color: var(--accent); }
 .nb-text .lk-m:not(.open) .lk-h { display: inline-block; width: 0; height: 1px; overflow: hidden; vertical-align: top; white-space: nowrap; color: transparent; }
 .nb-text .lk-m.open .lk-h { color: var(--dim); text-decoration: none; }
+/* A password or key: dots, like a password box, until the cursor or a selection is in it (notes.js); the text under them
+   stays as it is, so the cursor, typing and copying work on it. */
+.nb-text .sec:not(.here) { -webkit-text-security: disc; cursor: pointer; }
+/* Hidden by hand (kept in the note, the same for everyone): dots with the cursor in it too, a faint underline to tell it. */
+.nb-text .sec.man { text-decoration: underline dotted rgba(var(--accent-rgb), 0.55); text-underline-offset: 3px; }
+/* The capsule over a hidden value: Copy (without showing it) and Show. */
+.sec-cap { position: fixed; z-index: 2800; display: flex; gap: 2px; padding: 3px; border: 1px solid rgba(var(--accent-rgb), 0.45); border-radius: 999px; background: linear-gradient(170deg, rgba(var(--glass-top-rgb), 0.97) 0%, rgba(var(--surface-rgb), 0.98) 60%); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); color: var(--txt); font: 12px/1.3 var(--font); }
+.sec-cap[hidden] { display: none; }
+.sec-cap button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border: 0; border-radius: 999px; background: none; color: var(--txt); font: inherit; cursor: pointer; white-space: nowrap; }
+.sec-cap button:hover, .sec-cap button:focus-visible { background: rgba(var(--accent-rgb), 0.16); color: var(--hi); outline: none; }
+.sec-cap button.done { color: var(--green, #3fb950); }
+.sec-cap .nai-cg { font-size: 13px; }
 /* A very long address is cut short with an ellipsis, until the block is being written in. */
 .nb-text:not(:focus) .lk-u { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .lk-pop { position: fixed; z-index: 2800; display: flex; align-items: center; gap: 2px; max-width: min(420px, calc(100vw - 8px)); padding: 3px; border: 1px solid rgba(var(--accent-rgb), 0.45); border-radius: 8px; background: linear-gradient(170deg, rgba(var(--glass-top-rgb), 0.97) 0%, rgba(var(--surface-rgb), 0.98) 60%); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55); color: var(--txt); font: 12px/1.3 var(--font); }
@@ -545,7 +562,7 @@ html.np-dragging, html.np-dragging * { cursor: grabbing !important; }
 .ai-target { border-radius: 2px; background: rgba(var(--accent-soft-rgb), 0.08); text-decoration: underline dashed rgba(var(--accent-soft-rgb), 0.85); text-underline-offset: 3px; text-decoration-thickness: 1px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .np-orbit, .np-shim, .np-stat.wait i { animation: none; }
+  .np-orbit, .np-shim, .np-stat.wait i, .np-sk { animation: none; }
   .np-shim { color: var(--txt2); background: none; }
   .np-aibar, .nb.ai-new, .nb.ai-sweep::after { animation-duration: 0.01ms; }
 }

@@ -4,7 +4,7 @@
 // (engine.js, cloud.js, git.js, themes.js, terminals.js), the keys and the updates.
 const {
   app, BaseWindow, BrowserWindow, WebContentsView, webContents, ipcMain, dialog, Menu, shell, screen, powerMonitor, nativeTheme, net,
-  clipboard, ClipboardItem, nativeImage, safeStorage, protocol, session, Tray,
+  clipboard, ClipboardItem, nativeImage, safeStorage, protocol, session, Tray, Notification,
 } = require('electron');
 if (process.argv.some((a) => /conpty_console_list_agent(\.js)?$/.test(a))) {
   app.exit(0);
@@ -22,6 +22,8 @@ const { registerDbIpc, closeAllDbSessions } = require('./db');
 const { registerExtensionsIpc } = require('./extensions');
 const { registerVscIpc } = require('./vsc');
 const { registerRemoteIpc } = require('./remote');
+const { createHumanAlerts } = require('./alerts');
+const { createFaceGuard } = require('./faceguard');
 
 // ---------- the release's guard ----------
 // A released app (packaged) signs its API calls only through resources\guard.node (native/guard.c), which signs nothing
@@ -551,6 +553,7 @@ const chatlist = createChatList({
 const git = createGit({
   folders: () => [...engine.gitSessions(), ...engine.gitSources(), ...terminals.cwds()],
   written: () => engine.written(),
+  shellWritten: () => engine.shellWritten(),
   async confirm({ message, detail, buttons, destructive }) {
     const r = await dialog.showMessageBox(dash || undefined, {
       type: destructive ? 'warning' : 'question', message, detail, buttons: buttons || ['OK', 'Cancel'], defaultId: 0, cancelId: (buttons || []).length - 1, noLink: true,
@@ -1361,13 +1364,23 @@ function ownPage(url) {
 // editor's Paste), only for the app's own pages; Viktoria's window gets nothing, and neither does anything without a page
 // (a worker). USB, HID, serial and Bluetooth devices: never. Every session the app makes (hers too) gets this.
 const PERMITTED = new Set(['clipboard-sanitized-write', 'clipboard-read']);
-function permitted(wc, permission, url) {
-  if (!PERMITTED.has(permission) || !wc || wc.isDestroyed() || mascot.has(wc)) return false;
+function permitted(wc, permission, url, details) {
+  if (!wc || wc.isDestroyed() || mascot.has(wc)) return false;
+  if (permission === 'media') {
+    // Allow video-only webcam access strictly for dashboard's local F-Term Lock (never microphone, never other windows).
+    const isDash = !!dashView && !dashView.webContents.isDestroyed() && wc === dashView.webContents;
+    if (!isDash || !ownPage(url || wc.getURL())) return false;
+    if (details && Array.isArray(details.mediaTypes)) {
+      return details.mediaTypes.length > 0 && details.mediaTypes.every((t) => t === 'video');
+    }
+    return true;
+  }
+  if (!PERMITTED.has(permission)) return false;
   return ownPage(url || wc.getURL());
 }
 function guardSession(ses) {
-  ses.setPermissionRequestHandler((wc, permission, callback, details) => callback(permitted(wc, permission, details && details.requestingUrl)));
-  ses.setPermissionCheckHandler((wc, permission, _origin, details) => permitted(wc, permission, details && details.requestingUrl));
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => callback(permitted(wc, permission, details && details.requestingUrl, details)));
+  ses.setPermissionCheckHandler((wc, permission, _origin, details) => permitted(wc, permission, details && details.requestingUrl, details));
   ses.setDevicePermissionHandler(() => false);
   // The pages load the API's own pictures (avatars) by address, which can't carry a header: the API signs those
   // addresses itself (`ak`), and the header is added on the way out too, to the staging API's pictures only (never to
@@ -3770,6 +3783,10 @@ function setPinned(f, on) {
 /** Window `f` to the front with pane `id` (its tab) in front, as a click on its session in the dashboard brings it. */
 function showFrame(f, id, keepPlace = false) {
   if (!f || f.win.isDestroyed()) return false;
+  if (faceGuard && faceGuard.isLocked()) {
+    hiddenByFaceLock.add(f);
+    return false;
+  }
   f.steppedAside = false;
   if (f.win.isMinimized()) f.win.restore();
   if (isPinActive()) {
@@ -4925,6 +4942,7 @@ function updateWaits() {
   }
   waitNotices.waits = now;
   waitNotices.primed = true;
+  if (humanAlerts) humanAlerts.checkLive(engine.live());
 }
 
 // The app came to the front: the user sees the chats themselves.
@@ -6213,7 +6231,8 @@ function launchArgs(args, cwd, atLaunch = false) {
   return acted;
 }
 
-let tracker = null;
+let tracker = null, remoteMgr = null, humanAlerts = null, faceGuard = null;
+const hiddenByFaceLock = new Set();
 app.whenReady().then(() => {
   guardSession(session.defaultSession); // again, should it have been made before 'session-created' was listened to
   if (PROBE && app.dock) app.dock.hide();
@@ -6279,7 +6298,7 @@ app.whenReady().then(() => {
       openChatWindow({ cwd: dir, claudeArgs: null, title: path.basename(dir) || dir, runCommand: defaultAgentCommand() });
     },
   });
-  const remoteMgr = registerRemoteIpc({
+  remoteMgr = registerRemoteIpc({
     getDash: () => dash,
     getDashView: () => dashView,
     safeStorage,
@@ -6295,6 +6314,74 @@ app.whenReady().then(() => {
       openChatWindow({ cwd: os.homedir(), claudeArgs: null, title: `SSH · ${profile.name}`, runCommand: cmd });
     },
   });
+  humanAlerts = createHumanAlerts({
+    app,
+    BrowserWindow,
+    Notification,
+    screen,
+    ipcMain,
+    settings,
+    webPrefs,
+    bootFor,
+    openExternal: openExternalSafe,
+    focusChat: (sid, tabId) => {
+      if (tabId && chats.has(tabId)) return showChat(tabId);
+      if (sid) return openSession(sid, false);
+      showDashboard();
+      return true;
+    },
+    writeToChat: (sid, tabId, text) => {
+      let targetId = tabId && terminals.has(tabId) ? tabId : null;
+      if (!targetId && sid) {
+        const live = engine.live().find((s) => (s.sessionId === sid || s.convId === sid) && s.tab && terminals.has(s.tab));
+        if (live) targetId = live.tab;
+        else {
+          for (const [id, c] of chats) {
+            if ((c.sessionId === sid || c.convId === sid) && terminals.has(id)) { targetId = id; break; }
+          }
+        }
+      }
+      if (!targetId) return false;
+      terminals.write(targetId, text);
+      showChat(targetId);
+      return true;
+    },
+    flashDashboard: () => {
+      if (dash && !dash.isDestroyed() && !dash.isFocused()) {
+        try { dash.flashFrame(true); } catch {}
+      }
+    },
+    pagesDir: path.join(__dirname, '..', 'pages'),
+  });
+  faceGuard = createFaceGuard({
+    ipcMain,
+    settings,
+    safeStorage,
+    powerMonitor,
+    getDashView: () => dashView,
+    onLockChange: (locked) => {
+      if (locked) {
+        for (const f of frames) {
+          if (f && f.win && !f.win.isDestroyed() && f.win.isVisible()) {
+            hiddenByFaceLock.add(f);
+            try { f.win.hide(); } catch {}
+          }
+        }
+        if (dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized()) {
+          try { dash.focus(); } catch {}
+        }
+      } else {
+        const toRestore = [...hiddenByFaceLock];
+        hiddenByFaceLock.clear();
+        for (const f of toRestore) {
+          if (f && frames.has(f) && f.win && !f.win.isDestroyed()) {
+            try { showFrame(f, f.focus); } catch {}
+          }
+        }
+      }
+    },
+  });
+  if (!PROBE) faceGuard.armAtLaunch();
   let pinEnabled = false;
   let pinPaused = false;
   let pinRect = { x: 280, y: 44, width: 800, height: 600 };
@@ -6717,6 +6804,8 @@ function leave() {
   if (tracker) tracker.stop();
   closeAllDbSessions('quit').catch(() => {});
   remoteMgr?.disposeAll?.().catch?.(() => {});
+  humanAlerts?.stop?.();
+  faceGuard?.stop?.();
   if (tray) { tray.destroy(); tray = null; }
   // A clean up under way: what runs finishes, nothing more starts (its log says so).
   cleanup.quitting();

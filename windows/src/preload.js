@@ -59,6 +59,12 @@ if (boot.role === 'chat') contextBridge.exposeInMainWorld('__CHAT_SIZE__', boot.
 // A terminal window: the keys the app takes there and the Esc swap (shortcuts.js); changes come on term:keys.
 if (boot.keys) contextBridge.exposeInMainWorld('__keys', boot.keys);
 if (boot.chatId) contextBridge.exposeInMainWorld('__chatId', boot.chatId);
+if (boot.alertWin) {
+  contextBridge.exposeInMainWorld('humanAlert', {
+    onList: (cb) => ipcRenderer.on('alert:list', (_e, payload) => cb(payload)),
+    action: (msg) => ipcRenderer.send('alert:action', msg),
+  });
+}
 
 // A terminal window's line to its shell (pages/terminal.js): only its own channels.
 const TERM = /^term:/;
@@ -125,6 +131,25 @@ if (full) {
     contextBridge.exposeInMainWorld('agentPrefs', {
       get: () => ipcRenderer.invoke('ui:getAgentPrefs'),
       set: (prefs) => ipcRenderer.invoke('ui:setAgentPrefs', prefs),
+    });
+
+    contextBridge.exposeInMainWorld('humanAlerts', {
+      getPrefs: () => ipcRenderer.invoke('alerts:getPrefs'),
+      setPrefs: (prefs) => ipcRenderer.invoke('alerts:setPrefs', prefs),
+      test: () => ipcRenderer.invoke('alerts:test'),
+    });
+
+    contextBridge.exposeInMainWorld('faceGuard', {
+      getState: () => ipcRenderer.invoke('face:getState'),
+      getDescriptors: () => ipcRenderer.invoke('face:getDescriptors'),
+      setConfig: (partial) => ipcRenderer.invoke('face:setConfig', partial),
+      saveDescriptors: (list) => ipcRenderer.invoke('face:saveDescriptors', list),
+      clearFace: () => ipcRenderer.invoke('face:clearFace'),
+      setPin: (pin) => ipcRenderer.invoke('face:setPin', pin),
+      clearPin: () => ipcRenderer.invoke('face:clearPin'),
+      verifyPin: (pin) => ipcRenderer.invoke('face:verifyPin', pin),
+      setLocked: (locked, reason) => ipcRenderer.invoke('face:setLocked', locked, reason),
+      onState: (cb) => ipcRenderer.on('face:state', (_e, st) => cb(st)),
     });
 
     contextBridge.exposeInMainWorld('ext', {

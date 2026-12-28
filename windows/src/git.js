@@ -6,13 +6,16 @@
 // Git runs in child processes (never through a shell), and the page reaches only those repos and only files inside
 // them. The replies are Git.swift's, so the page runs unchanged.
 //
-//   const git = createGit({ folders, written, confirm, menu, trash });
+//   const git = createGit({ folders, written, shellWritten, confirm, menu, trash });
 //   const reply = await git.handle(body); // body: what the page posted, { type, ... }
 //
 // folders()        Where to look: folders (a terminal's, a session's), or sessions as the engine has them
 //                  ({ id, name, title, status, live, cwd }), which are then listed on their repo as on the Mac (the
 //                  session cards' chips; repos with live sessions first).
 // written()        Optional: the files written today, with the sessions that wrote each ({ "<file>": ["<session id>"] }).
+// shellWritten()  Optional: the files the AI's shell commands wrote, deleted or moved today (rm, mv, redirects…), the same
+//                  shape. Their repos are listed when they have changes (and stay listed the rest of the day: a commit
+//                  mustn't take one away before its push), found by a `.git` folder, never a home folder's.
 // confirm(options) A native question. `options` are dialog.showMessageBox's: a warning, the page's buttons and Cancel
 //                  after them (Git.swift adds it), with its cancelId; and `destructive`, true unless the page says
 //                  otherwise (Git.swift asks every question as a warning). Answers the index of the button clicked (or
@@ -274,6 +277,8 @@ async function mapLimit(items, limit, fn) {
 
 // Folder -> the repo it's in, asked again after a minute.
 const roots = new Map();
+// Repos listed today only through the AI's shell commands (findRepos): they stay once listed.
+let shellShown = new Set();
 
 // The repo a folder is in (as git writes it: forward slashes, and on Windows the drive and the case on disk).
 function repoRoot(dir) {
@@ -288,8 +293,52 @@ function repoRoot(dir) {
     // Git writes it with forward slashes on Windows too; the folder shows (and compares) as the system writes it.
     return r ? path.normalize(r) : null;
   })();
+  // Bounded: a command may name any folder on the disk.
+  if (roots.size > 2000) roots.clear();
   roots.set(dir, { root, at: now });
   return root;
+}
+
+// Whether a repo's root is the home folder, a folder above it or a drive's root: a dotfiles repo, no project.
+function aboveHome(root) {
+  const fold = (s) => {
+    const x = path.resolve(s).replace(/[\\/]+$/, '');
+    return WIN ? x.toLowerCase() : x;
+  };
+  const r = fold(root), home = fold(os.homedir());
+  return path.parse(path.resolve(root)).root === path.resolve(root) || r === home || home.startsWith(r + path.sep) || home.startsWith(`${r}/`);
+}
+
+// `p` when it's a folder, else the nearest folder above it that still exists (a deleted file's folder may be gone with
+// it); null when that's only the home folder or one above it: no git is run there for a file that isn't there. A file
+// written in the home folder itself still finds its folder, as before and on the Mac (shellRepo refuses it for a command).
+async function existing(p) {
+  let dir = p;
+  for (let k = 0; k < 64; k++) {
+    const st = await fsp.stat(dir).catch(() => null);
+    if (st && st.isDirectory()) return dir;
+    const up = path.dirname(dir);
+    if (up === dir || aboveHome(up)) return null;
+    dir = up;
+  }
+  return null;
+}
+
+// The repo a folder a shell command named is in: looked for as a `.git` in it or above it, below the home folder, so git
+// runs only in a repo's own folder (the command may have named any folder on the disk, and a dotfiles repo in the home
+// folder is no project).
+async function shellRepo(dir) {
+  let d = dir;
+  for (let k = 0; k < 64 && !aboveHome(d); k++) {
+    if (await fsp.access(path.join(d, '.git')).then(() => true, () => false)) {
+      const root = await repoRoot(d);
+      return root && !aboveHome(root) ? root : null;
+    }
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return null;
 }
 
 // File -> lines added and deleted (null for a binary file).
@@ -360,7 +409,13 @@ async function state(root, members, editorsOf) {
 async function findRepos(src) {
   // A repo is in when a session today works in it (its folder) or wrote a file in it (Claude often works in a parent
   // folder and edits the repos under it), or when a terminal is in it.
-  const dirs = [...new Set([...src.sessions.map((S) => S.cwd), ...src.written.map(([file]) => path.dirname(file)), ...src.dirs])];
+  // A file that was deleted has its folder looked up through the nearest one that's left (once per folder: a session
+  // writes many files in the same few).
+  const parents = [...new Set(src.written.map(([file]) => path.dirname(file)))];
+  const left = new Map(parents.map((d, k) => [d, k]));
+  const found = await mapLimit(parents, PARALLEL, (d) => existing(d));
+  const writtenDirs = src.written.map(([file]) => found[left.get(path.dirname(file))]);
+  const dirs = [...new Set([...src.sessions.map((S) => S.cwd), ...writtenDirs.filter(Boolean), ...src.dirs])];
   const rootOf = new Map((await mapLimit(dirs, PARALLEL, async (d) => [d, await repoRoot(d)])));
   const order = [];
   const members = new Map();
@@ -377,19 +432,40 @@ async function findRepos(src) {
   }
   const byId = new Map();
   for (const S of src.sessions) if (!byId.has(S.id)) byId.set(S.id, S);
-  for (const [file, editors] of src.written) {
-    const root = rootOf.get(path.dirname(file));
-    if (!root) continue;
+  src.written.forEach(([file, editors], k) => {
+    const root = writtenDirs[k] && rootOf.get(writtenDirs[k]);
+    if (!root) return;
     for (const id of editors) if (byId.has(id)) join(root, byId.get(id));
-  }
+  });
   for (const dir of src.dirs) {
     const root = rootOf.get(dir);
     if (root) join(root, null);
   }
+  // Files and folders the AI's shell commands deleted, moved or wrote (`cp x ..\\other-repo\\` names the repo's own
+  // folder; a deleted file's folder may be gone too: the nearest one that is left). A repo found only this way is in when
+  // it has changes, or had them today (a commit mustn't take it away before its push); the sessions that ran the
+  // commands join it either way, as the ones that wrote a file do.
+  const viaShell = new Set();
+  const folders = new Map();
+  const shellDirs = await mapLimit(src.shell, PARALLEL, ([file]) => existing(file));
+  src.shell.forEach(([, ids], k) => {
+    if (shellDirs[k]) folders.set(shellDirs[k], [...(folders.get(shellDirs[k]) || []), ...ids]);
+  });
+  const shellRoots = await mapLimit([...folders.keys()], PARALLEL, async (dir) => [dir, await shellRepo(dir)]);
+  for (const [dir, root] of shellRoots) {
+    if (!root) continue;
+    if (!members.has(root)) viaShell.add(root);
+    join(root, null);
+    for (const id of folders.get(dir)) if (byId.has(id)) join(root, byId.get(id));
+  }
   const states = await mapLimit(order, PARALLEL, (root) => state(root, members.get(root), src.editorsOf));
+  const listed = states.filter(Boolean).filter((r) => !viaShell.has(r.root) || r.files.length > 0 || shellShown.has(r.root));
   // Repos with sessions working in them first, then by how much changed.
   const live = (r) => r.sessions.filter((s) => s.live === true).length;
-  return states.filter(Boolean).sort((a, b) => live(b) - live(a) || b.files.length - a.files.length);
+  const repos = listed.sort((a, b) => live(b) - live(a) || b.files.length - a.files.length);
+  // Only today's: tomorrow no command has named them yet.
+  shellShown = new Set(repos.map((r) => r.root).filter((root) => viaShell.has(root)));
+  return repos;
 }
 
 // MARK: diffs and history
@@ -535,7 +611,7 @@ async function show(root, hash) {
 
 // MARK: the bridge
 
-function createGit({ folders = () => [], written = null, confirm = async () => -1, menu = async () => null, trash = async () => {
+function createGit({ folders = () => [], written = null, shellWritten = null, confirm = async () => -1, menu = async () => null, trash = async () => {
   throw new Error('no trash');
 } } = {}) {
   // The page asks every few seconds; the repos are looked at again after two. Requests that come while they're being
@@ -592,7 +668,22 @@ function createGit({ folders = () => [], written = null, confirm = async () => -
     for (const [file, ids] of files instanceof Map ? files : Object.entries(files)) {
       if (typeof file === 'string' && file && Array.isArray(ids)) list.push([file, ids.filter((id) => typeof id === 'string')]);
     }
-    return { sessions, dirs, written: list, editorsOf: new Map(list.map(([file, ids]) => [fileKey(file), ids])) };
+    let ran = {};
+    const shell = [];
+    try {
+      ran = (typeof shellWritten === 'function' && (await shellWritten())) || {};
+    } catch {}
+    for (const [file, ids] of ran instanceof Map ? ran : Object.entries(ran)) {
+      if (typeof file === 'string' && file && Array.isArray(ids)) shell.push([file, ids.filter((id) => typeof id === 'string')]);
+    }
+    // A file a shell command changed marks its session as an editor of it, as one that wrote it does.
+    const editorsOf = new Map(list.map(([file, ids]) => [fileKey(file), ids]));
+    for (const [file, ids] of shell) {
+      const key = fileKey(file);
+      const had = editorsOf.get(key) || [];
+      editorsOf.set(key, [...had, ...ids.filter((id) => !had.includes(id))]);
+    }
+    return { sessions, dirs, written: list, shell, editorsOf };
   }
 
   // The page's questions and menus, native as VS Code's are: a warning dialog over the dashboard ("confirm": message,

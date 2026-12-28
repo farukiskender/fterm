@@ -1,0 +1,214 @@
+/* ===== F-Term Lock (Face Recognition + PIN Overlay & Enrollment) ===== */
+#fg-lock {
+  position: fixed;
+  inset: 0;
+  z-index: 99990;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 8, 12, 0.96);
+  -webkit-backdrop-filter: blur(24px) saturate(0.7);
+  backdrop-filter: blur(24px) saturate(0.7);
+  color: var(--hi, #f2f5f9);
+  font-family: var(--font-sans, 'Segoe UI', system-ui, sans-serif);
+}
+#fg-lock[hidden],
+#fg-lock [hidden],
+#fg-enroll[hidden],
+#fg-enroll [hidden] {
+  display: none !important;
+}
+
+.fg-card {
+  width: min(400px, 92vw);
+  padding: 26px 24px 22px;
+  border-radius: 12px;
+  background: rgba(var(--surface-rgb, 16, 19, 24), 0.98);
+  border: 1px solid rgba(var(--accent-rgb, 63, 224, 208), 0.42);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.8), 0 0 36px rgba(var(--accent-rgb, 63, 224, 208), 0.14);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+
+.fg-shield {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(var(--accent-rgb, 63, 224, 208), 0.14);
+  border: 1px solid rgba(var(--accent-rgb, 63, 224, 208), 0.45);
+  color: var(--accent, #3fe0d0);
+}
+.fg-shield svg { width: 26px; height: 26px; }
+
+.fg-title {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.fg-reason {
+  font-size: 12.5px;
+  color: var(--dim, #98a4b5);
+  margin-top: -6px;
+}
+
+.fg-cam-wrap {
+  position: relative;
+  width: 220px;
+  height: 165px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(var(--accent-rgb, 63, 224, 208), 0.5);
+  background: #080a0e;
+}
+.fg-cam-wrap video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+.fg-cam-ring {
+  position: absolute;
+  inset: 14px 36px;
+  border: 2px dashed rgba(var(--accent-rgb, 63, 224, 208), 0.72);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.fg-status {
+  min-height: 18px;
+  font-size: 12px;
+  color: var(--accent, #3fe0d0);
+}
+.fg-status.err {
+  color: #ff6b7a;
+}
+
+.fg-btn {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 7px;
+  border: 1px solid rgba(var(--accent-rgb, 63, 224, 208), 0.55);
+  background: rgba(var(--accent-rgb, 63, 224, 208), 0.16);
+  color: var(--hi, #fff);
+  font: 600 12.5px/1 var(--font-sans, system-ui, sans-serif);
+  cursor: pointer;
+}
+.fg-btn:hover {
+  background: rgba(var(--accent-rgb, 63, 224, 208), 0.28);
+}
+.fg-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.fg-btn.ghost {
+  border-color: var(--line, rgba(255, 255, 255, 0.16));
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--txt, #d6dde8);
+}
+.fg-btn.ghost:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.fg-pin-box {
+  width: 100%;
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.fg-pin-in {
+  width: 150px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.18));
+  background: rgba(0, 0, 0, 0.45);
+  color: var(--hi, #fff);
+  font: 600 16px/1 var(--font-mono, monospace);
+  letter-spacing: 0.28em;
+  text-align: center;
+  outline: none;
+}
+.fg-pin-in:focus {
+  border-color: var(--accent, #3fe0d0);
+}
+
+/* Enrollment modal over Settings */
+#fg-enroll {
+  position: fixed;
+  inset: 0;
+  z-index: 99995;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 7, 10, 0.78);
+}
+.fg-steps {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+.fg-step-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+.fg-step-dot.done {
+  background: #2ed573;
+  border-color: #2ed573;
+  box-shadow: 0 0 8px rgba(46, 213, 115, 0.6);
+}
+.fg-row-acts {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  width: 100%;
+}
+
+/* Settings sub-panel styling */
+.fg-sub {
+  margin-top: 6px;
+  padding-left: 12px;
+  border-left: 2px solid rgba(var(--accent-rgb, 63, 224, 208), 0.32);
+}
+.fg-sub[hidden],
+.fg-sub [hidden],
+.fg-per-wrap[hidden] {
+  display: none !important;
+}
+.fg-pin-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.fg-pin-inline input {
+  width: 96px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: rgba(var(--bg-rgb), 0.75);
+  color: var(--hi);
+  font: 600 12px/1 var(--font-mono, monospace);
+  letter-spacing: 0.18em;
+  text-align: center;
+}
+.fg-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(var(--accent-rgb, 63, 224, 208), 0.14);
+  color: var(--accent, #3fe0d0);
+  margin-right: 6px;
+}
+.fg-badge.off {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--dim);
+}

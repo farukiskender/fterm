@@ -46,6 +46,7 @@ window.Settings = (() => {
   let page = null;
   let ndgOff = null; // the "let friends nudge me" switch's Social listener (the same)
   let hitOff = null; // the "show who fired at me" switch's Social listener, one at a time (mount() runs at every opening)
+  let fgOff = null;
 
   // ---------- the pieces: a group, a row, a switch, the advanced fold ----------
   const group = (title, body, cls = '') => `<section class="st-group${cls ? ` ${cls}` : ''}">${title ? `<h3 class="st-h">${title}</h3>` : ''}<div class="st-box">${body}</div></section>`;
@@ -113,6 +114,12 @@ window.Settings = (() => {
       (window.__sound
         ? group('sound', row('play a sound when a chat needs you', "a short ping · the top bar's sound button does the same", sw('st-sound', 'Play a sound when a chat needs you', !!window.__sound.on())))
         : '') +
+      (window.humanAlerts
+        ? group('external action alerts (captcha / 2fa / browser)',
+            row('auto-detect external blockers', 'popup + distinct chime when an agent hits CAPTCHA, 2FA or manual browser login', sw('st-ha-auto', 'Auto-detect external blockers', true)) +
+            row('distinct alert chime', '3-note sonar chime separate from normal chat ping', sw('st-ha-sound', 'Distinct alert chime', true)) +
+            row('test alert banner', 'preview the always-on-top CAPTCHA alert & sound right now', '<button type="button" class="st-btn st-ha-test">test alert</button>'))
+        : '') +
       // Only where the app answers the switch (the Mac app sets window.__worktreeNudge): Windows has no worktrees yet.
       (typeof window.__worktreeNudge === 'boolean'
         ? group('worktrees', row('suggest a worktree for a second AI',
@@ -162,7 +169,33 @@ window.Settings = (() => {
 
     const hasProfilePriv = !!(window.WebPriv && window.Social);
     const hasSocialPriv = !!window.Social;
+    const faceLockHtml = window.FaceGuard
+      ? group('F-Term Lock (yüz tanıma & PIN)',
+          row('F-Term Lock', 'açılışta ve isteğe bağlı periyodik kontrolde yetkisiz erişimi engeller · ekranı sansürler', sw('st-fg-on', 'F-Term Lock aç/kapat', false)) +
+          '<div class="fg-sub" hidden>' +
+            row('yüz tanıma', { cls: 'fg-face-hint', text: 'yerel 128-D vektör · şifreli saklanır, fotoğraf tutulmaz' },
+              '<span class="fg-badge off fg-face-badge">kayıtlı değil</span>' +
+              '<button type="button" class="st-btn fg-face-enroll">yüz kaydet…</button>' +
+              '<button type="button" class="st-btn fg-face-clear" hidden>sil</button>' +
+              sw('st-fg-face', 'Yüz tanıma aç/kapat', false)) +
+            row('PIN doğrulaması', { cls: 'fg-pin-hint', text: '4-6 haneli yedek veya tek başına kilit PIN\'i' },
+              '<span class="fg-pin-inline">' +
+                '<span class="fg-badge off fg-pin-badge">yok</span>' +
+                '<input type="password" inputmode="numeric" maxlength="6" class="fg-pin-set-in" placeholder="4-6 rakam" autocomplete="off">' +
+                '<button type="button" class="st-btn fg-pin-save">kaydet</button>' +
+                '<button type="button" class="st-btn fg-pin-clear" hidden>sil</button>' +
+                sw('st-fg-pin', 'PIN doğrulaması aç/kapat', false) +
+              '</span>') +
+            '<div class="fg-per-wrap" hidden>' +
+              row('periyodik yüz kontrolü', 'arada kamerayı 1-2 sn açıp yabancı yüz varsa ekranı sansürler', sw('st-fg-periodic', 'Periyodik yüz kontrolü', true)) +
+              row('kontrol aralığı', 'ne sıklıkla kontrol edilsin', '<span class="lb-seg ui-seg fg-interval">' + [[30, '30 sn'], [60, '60 sn'], [120, '2 dk'], [300, '5 dk']].map(([sec, lbl]) => `<button type="button" data-v="${sec}">${lbl}</button>`).join('') + '</span>', 'st-sub fg-int-row') +
+              row('yüz görünmezse de kilitle', 'kapalı: sadece başka biri görünce kilitler · açık: masadan kalkınca da kilitler', sw('st-fg-absent', 'Yüz görünmezse kilitle', false), 'st-sub fg-abs-row') +
+            '</div>' +
+            row('kilit testi', { cls: 'fg-lock-msg', text: 'yüz veya PIN\'den en az biri açık olmalı' }, '<button type="button" class="st-btn fg-lock-now" disabled>şimdi kilitle</button>') +
+          '</div>')
+      : '';
     const privacy =
+      faceLockHtml +
       (hasProfilePriv
         ? group('your profile',
             row('show my profile to everyone', { cls: 'wp-pub-hint', text: 'anyone can open your page on orbiterm.dev and find you by name \u00b7 off: only friends see it' }, sw('pub', 'Show my profile to everyone', true)) +
@@ -349,6 +382,34 @@ window.Settings = (() => {
       window.__sound.set(!window.__sound.on());
       paintSound();
     };
+    const haAuto = page.querySelector('.st-ha-auto');
+    const haSound = page.querySelector('.st-ha-sound');
+    const haTest = page.querySelector('.st-ha-test');
+    if (window.humanAlerts && (haAuto || haSound || haTest)) {
+      const paintHa = (el, on) => {
+        if (!el) return;
+        el.classList.toggle('on', !!on);
+        el.setAttribute('aria-checked', String(!!on));
+      };
+      window.humanAlerts.getPrefs().then((p) => {
+        if (!p) return;
+        paintHa(haAuto, p.auto);
+        paintHa(haSound, p.sound);
+      }).catch(() => {});
+      if (haAuto) haAuto.onclick = () => {
+        const next = haAuto.getAttribute('aria-checked') !== 'true';
+        paintHa(haAuto, next);
+        window.humanAlerts.setPrefs({ auto: next }).catch(() => {});
+      };
+      if (haSound) haSound.onclick = () => {
+        const next = haSound.getAttribute('aria-checked') !== 'true';
+        paintHa(haSound, next);
+        window.humanAlerts.setPrefs({ sound: next }).catch(() => {});
+      };
+      if (haTest) haTest.onclick = () => {
+        window.humanAlerts.test().catch(() => {});
+      };
+    }
     const agSel = page.querySelector('.st-agent-sel');
     const agScript = page.querySelector('.st-agent-script');
     if (agSel && agScript && window.agentPrefs) {
@@ -455,6 +516,114 @@ window.Settings = (() => {
     paintSound();
     paintTheme();
     window.WebPriv?.mountSettings(page);
+    if (window.FaceGuard) {
+      const fgOn = page.querySelector('.st-fg-on');
+      const fgSub = page.querySelector('.fg-sub');
+      const fgFaceSw = page.querySelector('.st-fg-face');
+      const fgFaceBadge = page.querySelector('.fg-face-badge');
+      const fgFaceEnroll = page.querySelector('.fg-face-enroll');
+      const fgFaceClear = page.querySelector('.fg-face-clear');
+      const fgPinSw = page.querySelector('.st-fg-pin');
+      const fgPinBadge = page.querySelector('.fg-pin-badge');
+      const fgPinIn = page.querySelector('.fg-pin-set-in');
+      const fgPinSave = page.querySelector('.fg-pin-save');
+      const fgPinClear = page.querySelector('.fg-pin-clear');
+      const fgPerWrap = page.querySelector('.fg-per-wrap');
+      const fgPerSw = page.querySelector('.st-fg-periodic');
+      const fgIntSeg = page.querySelector('.fg-interval');
+      const fgIntRow = page.querySelector('.fg-int-row');
+      const fgAbsRow = page.querySelector('.fg-abs-row');
+      const fgAbsSw = page.querySelector('.st-fg-absent');
+      const fgLockNow = page.querySelector('.fg-lock-now');
+      const fgLockMsg = page.querySelector('.fg-lock-msg');
+
+      const setSw = (el, v) => {
+        if (!el) return;
+        el.classList.toggle('on', !!v);
+        el.setAttribute('aria-checked', String(!!v));
+      };
+      const paintFg = (st) => {
+        if (!st || !fgOn || !fgOn.isConnected) return;
+        setSw(fgOn, st.enabled);
+        if (fgSub) fgSub.hidden = !st.enabled;
+        setSw(fgFaceSw, st.faceEnabled && st.hasFace);
+        if (fgFaceBadge) {
+          fgFaceBadge.textContent = st.hasFace ? `kayıtlı (${st.faceCount} açı)` : 'kayıtlı değil';
+          fgFaceBadge.classList.toggle('off', !st.hasFace);
+        }
+        if (fgFaceClear) fgFaceClear.hidden = !st.hasFace;
+        setSw(fgPinSw, st.pinEnabled && st.hasPin);
+        if (fgPinBadge) {
+          fgPinBadge.textContent = st.hasPin ? 'ayarlı' : 'yok';
+          fgPinBadge.classList.toggle('off', !st.hasPin);
+        }
+        if (fgPinClear) fgPinClear.hidden = !st.hasPin;
+        if (fgPerWrap) fgPerWrap.hidden = !(st.faceEnabled && st.hasFace);
+        setSw(fgPerSw, st.periodicEnabled);
+        if (fgIntRow) fgIntRow.hidden = !st.periodicEnabled;
+        if (fgAbsRow) fgAbsRow.hidden = !st.periodicEnabled;
+        if (fgIntSeg) {
+          fgIntSeg.querySelectorAll('button[data-v]').forEach((b) => b.classList.toggle('on', Number(b.dataset.v) === Number(st.intervalSec)));
+        }
+        setSw(fgAbsSw, st.lockWhenAbsent);
+        if (fgLockNow) fgLockNow.disabled = !st.canLock;
+        if (fgLockMsg) {
+          fgLockMsg.textContent = st.canLock
+            ? 'aktif · ekranı hemen kilitleyip test edebilirsin'
+            : 'yüz tanıma veya PIN\'den en az birini ekle/aç';
+        }
+      };
+
+      if (fgOff) fgOff();
+      fgOff = window.FaceGuard.onChange(paintFg);
+      window.FaceGuard.refresh().catch(() => {});
+
+      if (fgOn) fgOn.onclick = () => {
+        const cur = window.FaceGuard.getState();
+        window.FaceGuard.setConfig({ enabled: !(cur && cur.enabled) });
+      };
+      if (fgFaceSw) fgFaceSw.onclick = () => {
+        const cur = window.FaceGuard.getState();
+        if (!cur || !cur.hasFace) return window.FaceGuard.openEnrollModal();
+        window.FaceGuard.setConfig({ faceEnabled: !cur.faceEnabled });
+      };
+      if (fgFaceEnroll) fgFaceEnroll.onclick = () => window.FaceGuard.openEnrollModal();
+      if (fgFaceClear) fgFaceClear.onclick = () => window.FaceGuard.clearFace();
+      if (fgPinSw) fgPinSw.onclick = () => {
+        const cur = window.FaceGuard.getState();
+        if (!cur || !cur.hasPin) { fgPinIn && fgPinIn.focus(); return; }
+        window.FaceGuard.setConfig({ pinEnabled: !cur.pinEnabled });
+      };
+      if (fgPinSave && fgPinIn) {
+        const doSavePin = async () => {
+          const r = await window.FaceGuard.setPin(fgPinIn.value);
+          if (r && r.ok) {
+            fgPinIn.value = '';
+          } else if (fgLockMsg && r && r.error) {
+            fgLockMsg.textContent = r.error;
+          }
+        };
+        fgPinSave.onclick = doSavePin;
+        fgPinIn.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); doSavePin(); } };
+      }
+      if (fgPinClear) fgPinClear.onclick = () => window.FaceGuard.clearPin();
+      if (fgPerSw) fgPerSw.onclick = () => {
+        const cur = window.FaceGuard.getState();
+        window.FaceGuard.setConfig({ periodicEnabled: !(cur && cur.periodicEnabled) });
+      };
+      if (fgIntSeg) fgIntSeg.onclick = (e) => {
+        const b = e.target.closest('button[data-v]');
+        if (b) window.FaceGuard.setConfig({ intervalSec: Number(b.dataset.v) });
+      };
+      if (fgAbsSw) fgAbsSw.onclick = () => {
+        const cur = window.FaceGuard.getState();
+        window.FaceGuard.setConfig({ lockWhenAbsent: !(cur && cur.lockWhenAbsent) });
+      };
+      if (fgLockNow) fgLockNow.onclick = () => {
+        window.Cloud?.close?.();
+        window.FaceGuard.lockNow();
+      };
+    }
   }
 
   // What takes the keys when Settings shows (cloud.js showTab): in Account the e-mail sign-in's field if it's open,

@@ -303,14 +303,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       askApp('loadY', { id: n.id }).then((r) => {
         if (r && typeof r.b64 === 'string') ydocs.set(n.id, NS.unb64(r.b64));
         else ydocs.delete(n.id);
-        if (cur === n && model && placeholder) {
-          const keepBlocks = n.blocks;
-          bind(n);
-          n.blocks = keepBlocks;
-          render(null);
-          // The copy drawn meanwhile was not editable (placeholder); its elements are kept by render, so editing comes back here.
-          if (!placeholder && !part) setEditable(true);
-        }
+        if (cur === n && model && placeholder) refill(n);
       });
     }
     kept = JSON.stringify(plain(blocks));
@@ -323,6 +316,16 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     // note couldn't be written in until it was opened in its window. They're written in again here. Windows only for now.
     if (held && !placeholder && !MAC) setEditable(true);
     paintShare();
+  }
+
+  // The shared note drawn from its last kept copy (placeholder) is bound again now that its document is read.
+  function refill(n) {
+    const keepBlocks = n.blocks;
+    bind(n);
+    n.blocks = keepBlocks;
+    render(null);
+    // The copy drawn meanwhile was not editable (placeholder); its elements are kept by render, so editing comes back here.
+    if (!placeholder && !part) setEditable(true);
   }
 
   // Every note goes to the app, one write after the other. One the app couldn't keep goes again with the next, and the
@@ -390,7 +393,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // A note's name: its first line with words in it, whatever kind of block holds it; an empty note is its noteN.
   function nameOf(n) {
     const top = blocksOf(n).find((b) => TYPES[b.type] && b.type !== 'divider' && b.text.trim());
-    return top ? unlink(top.text).trim().split('\n')[0].trim().slice(0, 80) : n.name;
+    return top ? unlink(veilOf(top.text, top)).trim().split('\n')[0].trim().slice(0, 80) : n.name;
   }
   const NAME_HINT = 'The first line you write names the note';
 
@@ -398,7 +401,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // small page is drawn again too (the rest of the board waits for the note to be kept).
   function liveName() {
     stamp();
-    const tile = board && boardOn ? board.querySelector(`.np-tile[data-id="${CSS.escape(cur.id)}"]`) : null;
+    // A skeleton (its document on its way) has no name or small page to follow yet.
+    const tile = board && boardOn ? board.querySelector(`.np-tile[data-id="${CSS.escape(cur.id)}"]:not(.np-skel)`) : null;
     if (!tile) return;
     const name = nameOf(cur);
     const tag = tile.querySelector('.np-name');
@@ -491,6 +495,15 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const LK_MD = /\[([^\[\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()]+)\)/gi;
   const LK_EMPTY = /\[\]\((?:https?:\/\/|mailto:)[^\s()]*\)/gi;
   const LK_URL = /(?:https?:\/\/|www\.)[^\s<>"'`\[\]]+/gi;
+  // A password or key in the text (notes-secrets.js) shows as dots, like a password box, until the cursor is in it.
+  const secretsIn = window.notesSecrets || (() => []);
+  const veil = window.notesSecrets ? window.notesSecrets.veil : (s) => s;
+  const SEC_TIP = 'Hidden: click to show it while the cursor is in it';
+  const SEC_TIP_HID = 'Hidden for everyone in this note: point at it to copy or show it';
+  // What a block shows as dots, found and hidden by hand (b.hide, `man`), and the value a cursor is in (notes-secrets.js).
+  const SX = window.notesSecrets || { masks: () => [], veilOf: (s) => s, runAt: () => null, allMasked: () => false, copyAt: () => null, holes: (s) => s, forAi: (s) => s, editHitsMask: () => false };
+  const masks = SX.masks;
+  const veilOf = SX.veilOf;
   const unlink = (s) => s.replace(LK_MD, '$1');
   // The address a link goes to, or null when it's not one the notes open.
   function safeHref(s) {
@@ -539,6 +552,17 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     }
     return out.sort((a, b) => a.s - b.s);
   }
+  // The links drawn as links: not one with a secret in it (user:pass@, ?api_key=, a key in the path or in its words), which
+  // stays plain text with the secret as dots.
+  const linksIn = (text, b, sec = masks(text, b)) => scan(text).filter((k) => !sec.some((x) => k.s < x.e && k.e > x.s));
+  // The masked runs and the links outside them (a code block has no links, but may hold a password).
+  const pieces = (text, type, b) => {
+    const sec = masks(text, b);
+    const lk = type === 'code' ? [] : linksIn(text, b, sec);
+    return lk.concat(sec).sort((a, b) => a.s - b.s);
+  };
+  // What was hidden or shown by hand in a block, to see it changed (a friend hid a word: drawn again though the text is the same).
+  const marksKey = (b) => (b && (b.hide?.length || b.show?.length) ? JSON.stringify([b.hide, b.show]) : '');
   // How a block is cut into pieces, as lengths: what the links call for (sigOf) and what is drawn (domSig). Typing next to a
   // link's end lands in its span; the two then differ and the block is drawn again.
   const sigOf = (toks, len) => {
@@ -546,7 +570,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     let at = 0;
     for (const k of toks) {
       if (k.s > at) out.push(`t${k.s - at}`);
-      out.push(`${k.md ? 'm' : 'u'}${k.e - k.s}`);
+      out.push(`${k.man ? 'h' : k.sec ? 's' : k.md ? 'm' : 'u'}${k.e - k.s}`);
       at = k.e;
     }
     if (len > at) out.push(`t${len - at}`);
@@ -560,15 +584,16 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       else {
         if (run) out.push(`t${run}`);
         run = 0;
-        out.push(`${n.classList.contains('lk-m') ? 'm' : 'u'}${n.textContent.length}`);
+        out.push(`${n.classList.contains('lk-m') ? 'm' : n.classList.contains('man') ? 'h' : n.classList.contains('sec') ? 's' : 'u'}${n.textContent.length}`);
       }
     }
     if (run) out.push(`t${run}`);
     return out.join(',');
   }
-  // A block's text drawn: the same characters, the links wrapped. A code block is never linked.
-  function paint(t, text, type) {
-    const toks = type === 'code' ? [] : scan(text);
+  // A block's text drawn: the same characters, the links and secrets wrapped. A code block is never linked.
+  function paint(t, text, type, b) {
+    const toks = pieces(text, type, b);
+    t._h = marksKey(b);
     const frag = document.createDocumentFragment();
     let at = 0;
     const raw = (a, z) => a < z && frag.appendChild(document.createTextNode(text.slice(a, z)));
@@ -580,16 +605,20 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     };
     for (const k of toks) {
       raw(at, k.s);
-      if (k.md) {
+      if (k.sec) {
+        const w = span(k.man ? 'sec man' : 'sec', text.slice(k.s, k.e));
+        w.title = k.man ? SEC_TIP_HID : SEC_TIP;
+        frag.appendChild(w);
+      } else if (k.md) {
         const w = span('lk lk-m', '');
         w.dataset.href = k.href;
-        w.title = k.href;
+        w.title = veil(k.href);
         w.append(span('lk-h', '['), span('lk-t', text.slice(k.ts, k.te)), span('lk-h', text.slice(k.te, k.e)));
         frag.appendChild(w);
       } else {
         const w = span('lk lk-u', text.slice(k.s, k.e));
         w.dataset.href = k.href;
-        w.title = k.href;
+        w.title = veil(k.href);
         frag.appendChild(w);
       }
       at = k.e;
@@ -601,9 +630,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   }
   // After typing: the links drawn again when they changed, the cursor kept. A named link emptied of its words goes whole.
   function relink(t, b) {
-    if (b.type === 'code') return;
     let c = null;
-    if (LK_EMPTY.test(b.text)) {
+    if (b.type !== 'code' && LK_EMPTY.test(b.text)) {
       c = caretIn(t);
       let at = c ? c.start : 0;
       const text = b.text.replace(LK_EMPTY, (m, i) => {
@@ -616,15 +644,15 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       c = { start: at };
     }
     LK_EMPTY.lastIndex = 0;
-    if (!c && sigOf(scan(b.text), b.text.length + (b.text.endsWith('\n') ? 1 : 0)) === domSig(t)) return;
+    if (!c && sigOf(pieces(b.text, b.type, b), b.text.length + (b.text.endsWith('\n') ? 1 : 0)) === domSig(t)) return;
     c = c || caretIn(t);
-    paint(t, b.text, b.type);
+    paint(t, b.text, b.type, b);
     t.classList.toggle('is-empty', !b.text);
     if (c && document.activeElement === t) {
       const at = Math.min(c.start, b.text.length);
       // The cursor inside a named link (its address being typed, say) keeps it open, so the cursor stays where it was
       // rather than going to the end of the words.
-      const k = scan(b.text).filter((x) => x.md).findIndex((x) => at > x.s && at < x.e);
+      const k = b.type === 'code' ? -1 : linksIn(b.text, b).filter((x) => x.md).findIndex((x) => at > x.s && at < x.e);
       if (k >= 0) t.querySelectorAll('.lk-m')[k]?.classList.add('open');
       place(t, at);
     }
@@ -673,10 +701,10 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (t) t._t = text; // drawn already
   }
   // The same selection read for the clipboard: a link taken whole goes as its Markdown, one taken in part as its words.
-  function copyText(text, a, z) {
+  function copyText(text, a, z, b) {
     let out = '';
     let at = a;
-    for (const k of scan(text)) {
+    for (const k of linksIn(text, b)) {
       if (k.e <= a || k.s >= z) continue;
       if (k.s >= a && k.e <= z) {
         out += text.slice(at, k.s) + text.slice(k.s, k.e);
@@ -762,8 +790,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         const mark = el.querySelector(':scope > .nb-mark');
         if (b.type === 'num' && mark && mark.textContent !== `${num}.`) mark.textContent = `${num}.`;
         const t = el.querySelector(':scope > .nb-text');
-        if (t && t._t !== b.text && !(composing && t === document.activeElement)) {
-          paint(t, b.text, b.type);
+        if (t && (t._t !== b.text || t._h !== marksKey(b)) && !(composing && t === document.activeElement)) {
+          paint(t, b.text, b.type, b);
           t.classList.toggle('is-empty', !b.text);
         }
       } else {
@@ -828,7 +856,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     t.setAttribute('autocorrect', 'off');
     t.setAttribute('autocapitalize', 'off');
     t.dataset.ph = blank ? "Write something, or type '/' for commands…" : TYPES[b.type].ph;
-    paint(t, b.text, b.type);
+    paint(t, b.text, b.type, b);
     el.appendChild(t);
     return el;
   }
@@ -1424,6 +1452,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const askFirstError = (errors) => errors && errors.length && tellUser(fileSay(errors[0]));
   // "/file": the app's own file picker (the page never sees a path).
   async function pickFiles(b) {
+    await capsReady;
     if (!canFiles) return tellUser('Files can’t be added here yet.');
     const r = await askApp('attPick');
     if (!r) return;
@@ -1432,6 +1461,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   }
   // Files dropped or pasted: read here (a File can't be given to the app by path) and handed over one at a time.
   async function addFileObjects(list, afterId) {
+    await capsReady;
     if (!canFiles) return tellUser('Files can’t be added here yet.');
     const added = [];
     const errors = [];
@@ -1930,6 +1960,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (!part) return;
     part = null;
     setEditable(true);
+    hideSecrets();
   }
   // The selection across blocks, as the block and place in its text where it starts (a) and ends (z).
   function takePart() {
@@ -2029,6 +2060,10 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const mod = MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
     if (mod && !e.altKey) {
       // Only the keys that act on the selection are taken; the app's own shortcuts (⌘W, ⌘,) go on to the menu.
+      if (e.code === 'KeyH' && e.shiftKey) {
+        e.preventDefault();
+        return toggleHid();
+      }
       if (!['KeyX', 'KeyA', 'KeyZ', 'KeyY'].includes(e.code)) return;
       e.preventDefault();
       if (e.code === 'KeyX') {
@@ -2049,7 +2084,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const up = e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'PageUp';
     const c = up ? part.a : part.z;
     endPart();
-    if (e.key !== 'Escape') place(textEl(c.id), c.at);
+    if (e.key === 'Escape') getSelection().removeAllRanges(); // as Esc in one block lets go of it
+    else place(textEl(c.id), c.at);
   });
 
   // The keys while blocks are selected. Anything not taken lets go of them and goes back to writing: up and left at
@@ -2121,7 +2157,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       // text drawn before this keystroke (t._t), or an emptied block (the last letter deleted) is seen as unchanged and the
       // letter comes back (Windows: Chromium leaves a <br> in a block emptied by Backspace or Ctrl+Backspace; the Mac too).
       const drawn = t._t;
-      paint(t, text, b.type);
+      paint(t, text, b.type, b);
       t._t = drawn;
       place(t, Math.min(at, text.length));
     }
@@ -2156,6 +2192,12 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       e.preventDefault();
       return e.shiftKey ? redo() : undo();
     }
+    // ⌘⇧H (Ctrl+Shift+H): what's selected hidden for everyone, or shown again; the cursor in a masked value shows it.
+    if (mod && !e.altKey && e.shiftKey && e.code === 'KeyH') {
+      e.preventDefault();
+      return toggleHid();
+    }
+    if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyC' && copyAtCaret(e)) return;
     if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyY') {
       e.preventDefault();
       return redo();
@@ -2287,8 +2329,21 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const w = n && (n.nodeType === 1 ? n : n.parentElement)?.closest('.np-ed .lk-m');
     for (const o of ed.querySelectorAll('.lk-m.open')) if (o !== w) o.classList.remove('open');
     if (w) w.classList.add('open');
+    // A secret shows while the cursor or the selection is in it: clicked, reached with the arrows, typed in. Only while
+    // writing: a selection left in a note that isn't being written in keeps them dots.
+    const r = s.rangeCount && (ed.contains(document.activeElement) || !!part) ? s.getRangeAt(0) : null;
+    for (const o of ed.querySelectorAll('.sec:not(.man)')) o.classList.toggle('here', !!r && r.intersectsNode(o));
     lkWatch();
+    capAtCaret(s);
   });
+  // ...and goes back to dots when the writing stops with the selection still in it: Esc, a click on a button, another
+  // window, the app hidden. selectionchange fires for none of these.
+  function hideSecrets(root = ed) {
+    root.querySelectorAll('.sec.here').forEach((o) => o.classList.remove('here'));
+  }
+  ed.addEventListener('focusout', (e) => e.target.querySelectorAll && hideSecrets(e.target));
+  addEventListener('blur', () => hideSecrets(ed));
+  document.addEventListener('visibilitychange', () => document.hidden && hideSecrets(ed));
   addEventListener('compositionend', (e) => {
     const t = e.target.closest && e.target.closest('.np-ed .nb-text');
     const b = t && blockOf(t);
@@ -2296,7 +2351,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     // The document changed in it while the composition went on (drawing it waited): drawn now.
     if (t._t !== b.text) {
       const c = caretIn(t);
-      paint(t, b.text, b.type);
+      paint(t, b.text, b.type, b);
       t.classList.toggle('is-empty', !b.text);
       return place(t, Math.min(c ? c.start : 0, b.text.length));
     }
@@ -2337,8 +2392,249 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const c = b && caretIn(t);
     if (!c || c.collapsed || !t.querySelector('.lk')) return;
     e.preventDefault();
-    e.clipboardData.setData('text/plain', copyText(b.text, c.start, c.end));
+    e.clipboardData.setData('text/plain', copyText(b.text, c.start, c.end, b));
   });
+
+  // ---------- hidden text: hidden by hand, shown again, copied without being shown ----------
+  // Hidden and shown runs are kept in the note (NoteModel's h format), so a shared note looks the same for everyone: one hides
+  // a word, it is dots for all; one shows it, it is plain for all.
+  // The runs a selection covers, a block at a time: [{ b, a, z }] (one block, or a selection across blocks).
+  function hideSpans() {
+    if (part && !part.drag) {
+      const ia = idx(part.a.id);
+      const iz = idx(part.z.id);
+      if (ia < 0 || iz < 0) return [];
+      return blocks
+        .slice(ia, iz + 1)
+        .map((b, k) => ({ b, a: ia + k === ia ? part.a.at : 0, z: ia + k === iz ? part.z.at : b.text.length }))
+        .filter((x) => TYPES[x.b.type] && x.b.type !== 'divider' && x.z > x.a);
+    }
+    const t = document.activeElement && document.activeElement.closest && document.activeElement.closest('.np-ed .nb-text');
+    const b = t && blockOf(t);
+    const c = b && caretIn(t);
+    if (!c) return [];
+    if (!c.collapsed) return [{ b, a: c.start, z: Math.min(c.end, b.text.length) }];
+    // The cursor in a run: that run (a masked one first, then one shown by hand).
+    const k = runAt(b, c.start);
+    return k ? [{ b, a: k.s, z: k.e }] : [];
+  }
+  const runAt = (b, at) => SX.runAt(b.text, b, at);
+  // Whether all of these are dots now: then the key and the menu show them; else they hide them.
+  const allMasked = SX.allMasked;
+  // Hidden (true) or shown (false) for everyone: shown is plain, and a password the notes would hide is kept shown too.
+  function setHid(spans, hide) {
+    if (!model || placeholder || (cur && out.has(cur.id)) || !spans.length) return;
+    record('op');
+    model.tx(() => {
+      for (const { b, a, z } of spans) {
+        model.setHidden(b.id, a, z, hide ? true : null);
+        if (!hide) for (const x of secretsIn(b.text)) if (x.s < z && x.e > a) model.setHidden(b.id, Math.max(a, x.s), Math.min(z, x.e), false);
+      }
+    });
+    if (part && !part.drag) return changed(null);
+    const t = document.activeElement && document.activeElement.closest && document.activeElement.closest('.np-ed .nb-text');
+    const b = t && blockOf(t);
+    const c = b && caretIn(t);
+    changed(c ? { id: b.id, at: c.start } : null);
+    if (c && !c.collapsed) selectIn(t, c.start, c.end);
+  }
+  const toggleHid = (spans = hideSpans()) => setHid(spans, !allMasked(spans));
+  // The selection put back from `a` to `z` in a block's text (a hide draws the block again).
+  function selectIn(t, a, z) {
+    const pos = (at) => {
+      const w = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+      let n;
+      let left = at;
+      while ((n = w.nextNode())) {
+        if (left <= n.length) return [n, left];
+        left -= n.length;
+      }
+      return [t, t.childNodes.length];
+    };
+    const r = document.createRange();
+    r.setStart(...pos(a));
+    r.setEnd(...pos(z));
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+  // Text to the clipboard, the page's selection and cursor left as they were: true when it went.
+  async function copyOut(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+    const t = document.activeElement && document.activeElement.closest && document.activeElement.closest('.np-ed .nb-text');
+    const c = t && caretIn(t);
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {}
+    ta.remove();
+    if (c) c.collapsed ? place(t, c.start) : selectIn(t, c.start, c.end);
+    return ok;
+  }
+  // A masked run as drawn: its block, and where it is in the text.
+  function runOf(el) {
+    const t = el && el.isConnected && el.closest('.np-ed .nb-text');
+    const b = t && blockOf(t);
+    if (!b) return null;
+    const pre = document.createRange();
+    pre.selectNodeContents(t);
+    pre.setEndBefore(el);
+    const s = textOf(pre.cloneContents()).length;
+    return { b, t, s, e: Math.min(b.text.length, s + el.textContent.length) };
+  }
+  // ⌘C (Ctrl+C) with the cursor in a masked value and nothing selected: the whole value, never shown.
+  function copyAtCaret(e) {
+    if (part) return false;
+    const t = e.target.closest && e.target.closest('.nb-text');
+    const b = blockOf(t);
+    const v = b && SX.copyAt(b, caretIn(t));
+    if (v === null || v === undefined) return false;
+    e.preventDefault();
+    copyOut(v);
+    return true;
+  }
+
+  // The capsule over a masked value (1Password's way): Copy (without showing it, "Copied ✓" for 1.5 s) and Show. It comes
+  // with the pointer over the value, or the cursor in it (a tap, the keys).
+  const CAP_COPY = '\uEBCC';
+  const CAP_EYE = '\uEA70';
+  const CAP_OK = '\uEAB2';
+  const cap = document.createElement('div');
+  cap.className = 'sec-cap';
+  cap.hidden = true;
+  cap.setAttribute('role', 'toolbar');
+  cap.innerHTML =
+    `<button type="button" data-a="copy"><span class="nai-cg" aria-hidden="true">${CAP_COPY}</span><span class="sec-cap-l">Copy</span></button>` +
+    `<button type="button" data-a="show"><span class="nai-cg" aria-hidden="true">${CAP_EYE}</span><span class="sec-cap-l">Show</span></button>`;
+  document.body.appendChild(cap);
+  let capAt = null; // { el, caret }: the value it is over, and whether the cursor (not the pointer) brought it
+  let capOff = 0;
+  let capDone = 0;
+  function capOpen(el, caret) {
+    clearTimeout(capOff);
+    if (!el.isConnected) return;
+    if (!(capAt && capAt.el === el && !cap.hidden)) {
+      clearTimeout(capDone);
+      capReset();
+    }
+    capAt = { el, caret };
+    cap.hidden = false;
+    const r = el.getClientRects()[0] || el.getBoundingClientRect();
+    const w = cap.offsetWidth;
+    const h = cap.offsetHeight;
+    cap.style.left = `${Math.max(4, Math.min(r.left, innerWidth - w - 4))}px`;
+    cap.style.top = `${r.top - h - 6 >= 4 ? r.top - h - 6 : r.bottom + 6}px`;
+  }
+  function capClose(now) {
+    clearTimeout(capOff);
+    const go = () => {
+      cap.hidden = true;
+      capAt = null;
+    };
+    if (now) go();
+    else capOff = setTimeout(go, 220);
+  }
+  function capReset() {
+    const btn = cap.querySelector('[data-a="copy"]');
+    btn.classList.remove('done');
+    btn.querySelector('.nai-cg').textContent = CAP_COPY;
+    btn.querySelector('.sec-cap-l').textContent = 'Copy';
+  }
+  // The cursor in a masked value (a tap on it, the arrows) brings it; out of it, the one it brought goes.
+  function capAtCaret(s) {
+    const n = s.rangeCount && s.isCollapsed && ed.contains(document.activeElement) ? s.anchorNode : null;
+    const el = n && (n.nodeType === 1 ? n : n.parentElement)?.closest('.np-ed .sec');
+    if (el) capOpen(el, true);
+    else if (capAt && capAt.caret) capClose(true);
+  }
+  ed.addEventListener('mouseover', (e) => {
+    const el = e.target.closest && e.target.closest('.sec');
+    if (el) capOpen(el, false);
+  });
+  ed.addEventListener('mouseout', (e) => {
+    const el = e.target.closest && e.target.closest('.sec');
+    const to = e.relatedTarget;
+    if (el && capAt && capAt.el === el && !capAt.caret && !(to && (el.contains(to) || cap.contains(to)))) capClose();
+  });
+  cap.addEventListener('mouseenter', () => clearTimeout(capOff));
+  cap.addEventListener('mouseleave', () => capAt && !capAt.caret && capClose());
+  // A press on it keeps the cursor and the selection where they are.
+  cap.addEventListener('mousedown', (e) => e.preventDefault());
+  cap.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    const k = btn && capAt && runOf(capAt.el);
+    if (!k) return capClose(true);
+    if (btn.dataset.a === 'show') {
+      capClose(true);
+      return setHid([{ b: k.b, a: k.s, z: k.e }], false);
+    }
+    copyOut(k.b.text.slice(k.s, k.e)).then((ok) => {
+      if (!ok) return;
+      clearTimeout(capDone);
+      btn.classList.add('done');
+      btn.querySelector('.nai-cg').textContent = CAP_OK;
+      btn.querySelector('.sec-cap-l').textContent = 'Copied \u2713';
+      capDone = setTimeout(capReset, 1500);
+    });
+  });
+  ed.addEventListener('scroll', () => capClose(true));
+  addEventListener('blur', () => capClose(true));
+  ed.addEventListener('input', () => capAt && !capAt.caret && capClose(true));
+
+  // A right click on a masked value, or on selected text: Copy, and Hide or Show (with Cut for selected text). Elsewhere
+  // the system's own menu opens, as before. Returns whether it opened.
+  function hideMenu(e) {
+    const el = e.target.closest && e.target.closest('.np-ed .sec');
+    const k = el && runOf(el);
+    let spans;
+    if (k) spans = [{ b: k.b, a: k.s, z: k.e }];
+    else {
+      spans = hideSpans();
+      const s = getSelection();
+      if (!part && (!s.rangeCount || s.isCollapsed)) return false;
+    }
+    if (!spans.length || placeholder || (cur && out.has(cur.id))) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    capClose(true);
+    document.querySelector('.pn-ctx')?.remove();
+    const hide = !allMasked(spans);
+    const m = document.createElement('div');
+    m.className = 'pn-ctx np-lit';
+    m.innerHTML =
+      (k ? '' : '<button type="button" data-ctx="cut">Cut</button>') +
+      '<button type="button" data-ctx="copy">Copy</button>' +
+      `<button type="button" data-ctx="hide">${hide ? 'Hide' : 'Unhide'} <kbd>${MAC ? '\u2318\u21E7H' : 'Ctrl+Shift+H'}</kbd></button>`;
+    document.body.appendChild(m);
+    m.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - m.offsetWidth - 4))}px`;
+    m.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - m.offsetHeight - 4))}px`;
+    m.addEventListener('mousedown', (ev) => ev.preventDefault());
+    const off = (ev) => {
+      if (ev && ev.target.closest && ev.target.closest('.pn-ctx')) return;
+      m.remove();
+      removeEventListener('mousedown', off, true);
+    };
+    m.onclick = (ev) => {
+      const a = ev.target.closest('button')?.dataset.ctx;
+      if (!a) return;
+      off();
+      if (a === 'hide') return setHid(spans, hide);
+      // A masked value: all of it, never shown. Selected text: the page's own Copy and Cut (links as Markdown, as ⌘C).
+      if (k) return copyOut(k.b.text.slice(k.s, k.e));
+      document.execCommand(a);
+    };
+    addEventListener('mousedown', off, true);
+    return true;
+  }
 
   // The box under a link or a selection: on a link, its address with Edit, Open and Unlink; on selected words, "Link".
   // Cmd+K (Ctrl+K) on selected words, or in a link, opens the address to type.
@@ -2355,11 +2651,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const b = t && t === textOf2(r.endContainer) && blockOf(t);
     const c = b && b.type !== 'code' && caretIn(t);
     if (!c) return null;
-    const link = scan(b.text).find((k) => (c.collapsed ? c.start >= k.s && c.start <= k.e : c.start >= (k.md ? k.ts : k.s) && c.end <= (k.md ? k.te : k.e)));
+    const link = linksIn(b.text, b).find((k) => (c.collapsed ? c.start >= k.s && c.start <= k.e : c.start >= (k.md ? k.ts : k.s) && c.end <= (k.md ? k.te : k.e)));
     const text = b.text.slice(c.start, c.end);
     if (!link && (c.collapsed || /[\[\]\n]/.test(text) || scan(b.text).some((k) => k.s < c.end && k.e > c.start))) return null;
     if (link && !link.md && c.collapsed) return null;
-    const el = link ? t.querySelector(`.lk:nth-of-type(1)`) && [...t.querySelectorAll('.lk')].find((x) => x.dataset.href === link.href && x.textContent.includes(b.text.slice(link.md ? link.ts : link.s, link.md ? link.te : link.e))) : null;
+    const el = link ? [...t.querySelectorAll('.lk')].find((x) => x.dataset.href === link.href && x.textContent.includes(b.text.slice(link.md ? link.ts : link.s, link.md ? link.te : link.e))) : null;
     const rect = (el || r).getBoundingClientRect();
     return { id: b.id, start: c.start, end: c.end, link, rect };
   };
@@ -2387,7 +2683,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     lkAt = h;
     let html;
     if (h.link && h.link.md) {
-      html = `<a class="lk-go" title="${esc(h.link.href)}">${esc(lkShort(h.link.href))}</a><button type="button" data-a="edit">Edit</button><button type="button" data-a="open">Open</button><button type="button" data-a="unlink">Unlink</button>`;
+      html = `<a class="lk-go" title="${esc(veil(h.link.href))}">${esc(lkShort(veil(h.link.href)))}</a><button type="button" data-a="edit">Edit</button><button type="button" data-a="open">Open</button><button type="button" data-a="unlink">Unlink</button>`;
     } else if (!h.link) {
       html = `<button type="button" data-a="edit">Link <kbd>${MAC ? '\u2318K' : 'Ctrl+K'}</kbd></button>`;
     } else return lkClose();
@@ -2605,6 +2901,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (part && !part.drag) takePart();
     if (rlit) selectBlocks(rlit[0], rlit[1]);
     rlit = null;
+    if (!allSel && hideMenu(e)) return;
     if (!allSel) return;
     e.preventDefault();
     e.stopPropagation();
@@ -4561,7 +4858,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         return (
           `<div class="nb nb-${b.type}${b.checked ? ' done' : ''}"${ind}>` +
           (mark ? `<span class="nb-mark">${mark}</span>` : '') +
-          `<div class="nb-text">${esc(unlink(b.text)) || '&nbsp;'}</div></div>`
+          `<div class="nb-text">${esc(unlink(veilOf(b.text, b))) || '&nbsp;'}</div></div>`
         );
       })
       .join('');
@@ -4580,7 +4877,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // The notes friends invited you to wait at the board's start, in a dashed card.
   function inviteCards() {
     return (canShare ? window.Social?.noteInvites?.() || [] : [])
-      .map((v) => `<section class="np-invite" role="listitem" data-invite="${esc(v.id)}" aria-label="Shared note ${esc(v.title || '')}"><div><b>${esc(v.owner.name || 'A friend')}</b> shared “${esc(v.title || 'a note')}”</div><span><button type="button" class="topbtn primary" data-sh="accept">Accept</button><button type="button" class="topbtn" data-sh="decline">Decline</button></span></section>`)
+      .map((v) => `<section class="np-invite" role="listitem" data-invite="${esc(v.id)}" aria-label="Shared note ${esc(veil(v.title || ''))}"><div><b>${esc(v.owner.name || 'A friend')}</b> shared “${esc(veil(v.title || '') || 'a note')}”</div><span><button type="button" class="topbtn primary" data-sh="accept">Accept</button><button type="button" class="topbtn" data-sh="decline">Decline</button></span></section>`)
       .join('');
   }
   document.addEventListener('click', async (e) => {
@@ -4608,6 +4905,14 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       : '';
     // The note coming down is drawn hidden in its place until its copy is there.
     const coming = landing && landing.id === n.id ? ' np-coming' : '';
+    // A shared note whose document is on its way: bars where its name and lines will be, in its own place and size.
+    if (skel.has(n.id))
+      return (
+        `<section class="panel np-tile np-skel${n === cur || open ? ' cur' : ''}${coming}" role="listitem" tabindex="0" data-id="${esc(n.id)}" aria-busy="true" aria-label="Shared note, loading">` +
+        `<header><span class="np-sk np-sk-name"></span>${shared}</header>` +
+        `<div class="body np-mini" aria-hidden="true"><span class="np-sk"></span><span class="np-sk"></span><span class="np-sk np-sk-short"></span></div>` +
+        '</section>'
+      );
     return (
       `<section class="panel np-tile${n === cur || open ? ' cur' : ''}${coming}" role="listitem" tabindex="0" data-id="${esc(n.id)}" aria-label="${esc(nameOf(n))}">` +
       `<header><span class="tag np-name" title="${esc(nameOf(n) === n.name ? NAME_HINT : nameOf(n))}">${esc(nameOf(n))}</span>` +
@@ -4814,17 +5119,28 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // The documents of the shared notes, read from the app before the notes are bound (a note is bound at once, and is not
   // made again from its blocks: that would give it new places the others don't have).
   async function prefetchY(list) {
+    // Local notes alone don't wait for the app's sync answer to show.
+    if (!list.some((n) => n && n.shared)) return;
     await capsReady;
     if (!canShare) return;
     await Promise.all(
       list.filter((n) => n && n.shared && NS.validId(n.id)).map((n) =>
         askApp('loadY', { id: n.id }).then((r) => {
+          // Read while the notes were already in use (the dashboard binds them first): a page that read or wrote the document
+          // meanwhile, or the window that took the note, has a newer one than this answer.
+          if (ydocFresh.has(n.id) || out.has(n.id)) return;
           if (r && typeof r.b64 === 'string') ydocs.set(n.id, NS.unb64(r.b64));
           ydocFresh.add(n.id);
         }),
       ),
     );
   }
+  // The board's shared notes drawn as a skeleton until their first visit (peekShared) ends, whatever its end (offline, an error,
+  // its time up), or SKEL_MS at most: never for good. Local notes have none.
+  const skel = new Set();
+  const SKEL_MS = 8000;
+  const unskel = (id) => skel.delete(id) && drawBoard();
+  const unskelAll = () => skel.size && (skel.clear(), drawBoard());
   let yTimer = 0;
   const ydocFresh = new Set(); // notes whose document this page has read or written itself (another page may write it otherwise)
   // The live note's document goes to the app's file; the answer comes when it's kept. What is kept is also what a later bind reads.
@@ -5474,7 +5790,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function paintShare() {
     const n = cur;
     // A note out in its window is shared from there (the window holds its document and its line).
-    const on = SHARE_UI && canShare && !!n && (WINDOW || !out.has(n.id));
+    const on = SHARE_UI && ready && canShare && !!n && (WINDOW || !out.has(n.id));
     const sh = on && n.shared;
     host.classList.toggle('sh-on', !!sh);
     shBtn.hidden = shSep.hidden = !on;
@@ -5897,7 +6213,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   let sheetEl = null;
   let sheetMode = null; // { chosen: Set, query, risky, friends, busy, error, confirm, signed }
   function openSheet() {
-    if (!cur || !canShare || sheetEl || (!WINDOW && out.has(cur.id))) return;
+    if (!ready || !cur || !canShare || sheetEl || (!WINDOW && out.has(cur.id))) return;
     sheetEl = document.createElement('div');
     avFailed.clear();
     sheetEl.className = 'sh-sheet';
@@ -5990,7 +6306,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
           got.add(st.u.id);
           const mem = sh.members.find((x) => x.id === st.u.id) || {};
           const at = st.c && st.c.b ? blocks[idx(st.c.b)] : null;
-          const words = at && at.text ? at.text.replace(/\s+/g, ' ').trim() : '';
+          const words = at && at.text ? veilOf(at.text, at).replace(/\s+/g, ' ').trim() : '';
           const where = words ? `on \u201c${esc(words.length > 34 ? `${words.slice(0, 34).trim()}\u2026` : words)}\u201d` : 'in the note';
           hereRows.push(`<button type="button" class="sh-row sh-jump" data-jump="${cid}"${at ? '' : ' disabled'}>${shAv({ ...mem, id: st.u.id, name: st.u.name || mem.name })}<span>${esc(st.u.name || mem.name || '?')}<small>${where}</small></span></button>`);
         }
@@ -6315,8 +6631,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function viewToNote(v) {
     return { v: VERSION, id: v.id, name: nextName(), created: Date.now(), at: Date.now(), blocks: [], ...sharedKeep({ ...v, mine: false, me: myId() }) };
   }
-  function addShared(v) {
-    if (WINDOW || !canShare || !v || !UUID.test(String(v.id)) || v.pending) return;
+  async function addShared(v) {
+    if (WINDOW || !v || !UUID.test(String(v.id)) || v.pending) return;
+    // Local notes are usable before the app's sync answer and the stored list: an invite waits for both.
+    await Promise.all([isLoaded, capsReady]);
+    if (!canShare) return;
     const had = notes.find((n) => n.id === v.id || (n.shared && n.shared.id === v.id));
     if (had) return setMeta(had, { members: v.members, ai: v.ai });
     const n = keepNote(viewToNote(v));
@@ -6340,6 +6659,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // The server's list, once the line is (re)connected: what happened while it was down (a removal, a new note).
   async function reconcile() {
     await isLoaded;
+    await capsReady;
     if (WINDOW || !canShare) return;
     // Only notes that were shared before the question was asked can be told gone by its answer, and only for the account that
     // is signed in now (after a sign-out nothing of the other account's is touched).
@@ -6403,7 +6723,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function peekShared(n) {
     if (WINDOW || !n || !n.shared || peekQueue.includes(n)) return;
     const acct = window.Social?.state?.()?.me?.id;
-    if (acct && n.shared.me && n.shared.me !== acct) return;
+    if (acct && n.shared.me && n.shared.me !== acct) return unskel(n.id);
     peekQueue.push(n);
     runPeeks();
   }
@@ -6413,7 +6733,10 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     while (peekQueue.length) {
       const n = peekQueue.shift();
       await capsReady;
-      if (!canShare || !notes.includes(n) || !n.shared || n === cur || out.has(n.id)) continue;
+      if (!canShare || !notes.includes(n) || !n.shared || n === cur || out.has(n.id)) {
+        unskel(n.id);
+        continue;
+      }
       await new Promise((done) => {
         askApp('loadY', { id: n.id }).then((r) => {
           const m = new NS.NoteModel([]);
@@ -6433,13 +6756,15 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
               drawBoard();
             }
             m.destroy();
+            unskel(n.id);
             done();
           };
           const prov = new NS.SharedProvider(m.doc, {
             quiet: true,
             ticket: ticketFor(n),
             on: {
-              status: (s) => s === 'live' && setTimeout(() => finish(true), 250),
+              // Offline: every kept copy is drawn meanwhile, as no other visit gets through either (this one goes on trying until its time is up).
+              status: (s) => (s === 'live' ? setTimeout(() => finish(true), 250) : s === 'offline' && unskelAll()),
               gone: (why) => (finish(false), dropShared(n.id, why)),
               error: () => finish(false),
             },
@@ -6490,6 +6815,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     return true;
   }
   const AI_MAX = 20000;
+  // The note's Markdown with what the note shows as dots (found secrets and text hidden by hand) as same-length stand-ins,
+  // and as an AI reads it (each masked run ‹•••›): the app masks again what it finds (NotesTools redactMore), but only the
+  // page knows what was hidden by hand.
+  const holedText = (list) => toText(list.map((b) => (TYPES[b.type] && typeof b.text === 'string' ? { ...b, text: SX.holes(b.text, b) } : b)));
+  const aiText = (list) => SX.forAi(holedText(list));
 
   // Every note, where it is, never its text (agentRead has that): `pinnedToDashboard` is the note the dashboard's panel shows,
   // `inWindow` one out in a window of its own; NotesTools adds what only the app knows (windows' pin, whether the session lives).
@@ -6498,6 +6828,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     // A note hidden from AI isn't here at all (the app filters again from its own copy).
     return notes.map((n, i) => (aiOff(n) ? null : { n, i })).filter(Boolean).map(({ n, i }) => {
       const md = toText(blocksOf(n));
+      const shown = aiText(blocksOf(n));
       return {
         id: n.id,
         title: nameOf(n),
@@ -6507,7 +6838,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         version: hashOf(md),
         chars: md.length,
         // Cut at a space: the app masks secrets in it after this, and a secret cut in two might not be seen as one.
-        preview: md.length > 160 ? md.slice(0, 160).replace(/\S*$/, '') : md,
+        preview: shown.length > 160 ? shown.slice(0, 160).replace(/\S*$/, '') : shown,
         pinnedToDashboard: n.id === pinned,
         ...(n.shared ? { shared: true, members: n.shared.members.map((m) => m.name) } : {}),
         inWindow: out.has(n.id),
@@ -6524,7 +6855,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const n = notes.find((x) => x.id === id);
     if (!n || aiOff(n)) return { error: 'not_found' };
     const md = toText(blocksOf(n));
-    return { id: n.id, title: nameOf(n), version: hashOf(md), changed: n.at || null, chars: md.length, markdown: md };
+    return { id: n.id, title: nameOf(n), version: hashOf(md), changed: n.at || null, chars: md.length, markdown: aiText(blocksOf(n)) };
   }
 
   // The blocks of a note made `next` as one step, by the fewest changes to its document (a block the same stays, one that
@@ -6729,6 +7060,9 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       const count = md.split(old).length - 1;
       if (!count) return { error: 'text_not_found', version, message: 'That text is not in the note (it may have changed). Read the note again.' };
       if (count > 1) return { error: 'ambiguous', version, message: `That text is in the note ${count} times. Give a longer piece that is there once.` };
+      if (SX.editHitsMask(md, holedText(have), old)) {
+        return { error: 'masked', version, message: "That part of the note is on a line with a masked secret (‹•••›): it can't be edited from here. The user can change it in Orbiterm." };
+      }
       // In one block's own text: that block alone changes. Else the Markdown is changed and read back into blocks.
       const hit = base.filter((b) => TYPES[b.type] && b.text.includes(old));
       if (hit.length === 1 && hit[0].text.split(old).length === 2 && (!neu.includes('\n') || hit[0].type === 'code' || hit[0].type === 'p')) {
@@ -6736,6 +7070,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         next = base;
       } else next = plain(fromText(md.replace(old, () => neu)));
     } else {
+      // A whole rewrite would drop what the AI only saw as ‹•••› (a found secret, or text hidden by hand).
+      if (holedText(have) !== md) return bad('This note holds masked secrets: rewriting it whole would destroy them. Use note_edit or note_append.');
       if (md.trim() && !req.version) return bad('version is required to rewrite a note: read it first and pass its version.');
       if (req.version && req.version !== version) return { error: 'changed', version, message: 'The note changed since you read it. Read it again.' };
       next = plain(fromText(String(req.text ?? '')));
@@ -7080,6 +7416,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         stamp();
         refocus();
         loaded();
+        // Local notes are drawn before the app says it can share: the Share button follows its answer.
+        capsReady.then(() => paintShare());
       });
     });
   } else if (STORE) {
@@ -7104,12 +7442,16 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
           return null;
         },
       )
-      .then((v) => (v && Array.isArray(v.notes) ? prefetchY(v.notes).then(() => v) : v))
       .then((v) => {
         ready = true;
         // The page's own only when the app has none and said so (not when it couldn't read its own just now).
         const carried = !v && !unsaved && before && Array.isArray(before.notes) && before.notes.length ? before : null;
+        // Drawn at once: local notes wait for nothing. A shared one is drawn from its last kept copy, not editable (placeholder),
+        // and on the board as a skeleton, until its document is read and the app has said it can share (below).
         loadAll(v || carried);
+        for (const n of notes) if (n.shared) skel.add(n.id);
+        if (skel.size) setTimeout(unskelAll, SKEL_MS);
+        const docs = Promise.all([capsReady, prefetchY(notes)]);
         render(null);
         stamp();
         drawBoard();
@@ -7118,8 +7460,15 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         loaded();
         // The app opens the notes left out at the last quit, and says which are out (this page loaded again).
         if (NATIVE) toApp({ type: 'notesReady' });
-        // The shared notes' small pages are brought up to date, one after the other.
-        capsReady.then((ok) => ok && notes.forEach((n) => n.shared && peekShared(n)));
+        // The shared notes' small pages are brought up to date, one after the other; the Share button and invites follow the answer.
+        docs.then(() => {
+          // Bound before its document was read (or before the app could share): bound again with it, and its line opens.
+          if (canShare && cur && cur.shared && placeholder && !sync) refill(cur);
+          if (!canShare) skel.clear();
+          paintShare();
+          drawBoard();
+          if (canShare) notes.forEach((n) => n.shared && peekShared(n));
+        });
       });
   } else {
     loadAll(readHere());
