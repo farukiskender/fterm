@@ -27,35 +27,66 @@ const MAX_ACTIVE = 4;
 const COOLDOWN_MS = 5 * 60_000;
 
 const TYPE_META = {
-  captcha: { badge: 'CAPTCHA', title: 'Bot Doğrulaması Bekleniyor', defaultApp: 'chrome' },
-  '2fa': { badge: '2FA / OTP', title: 'Doğrulama Kodu Gerekli', defaultApp: 'chrome' },
-  login: { badge: 'LOGIN', title: 'Elle Giriş Bekleniyor', defaultApp: 'chrome' },
-  browser: { badge: 'TARAYICI', title: 'Tarayıcıda Müdahale Gerekli', defaultApp: 'chrome' },
-  action: { badge: 'MÜDAHALE', title: 'Dış Müdahale Gerekli', defaultApp: '' },
+  captcha: { badge: 'CAPTCHA', title: 'Bot Doğrulaması Bekleniyor', defaultApp: 'browser' },
+  '2fa': { badge: '2FA / OTP', title: 'Doğrulama Kodu Gerekli', defaultApp: 'browser' },
+  login: { badge: 'GİRİŞ', title: 'Elle Giriş / Oturum Bekleniyor', defaultApp: 'browser' },
+  password: { badge: 'ŞİFRE', title: 'Şifre / Parola Girişi Bekleniyor', defaultApp: 'browser' },
+  approval: { badge: 'ONAY', title: 'Kullanıcı Onayı Bekleniyor', defaultApp: 'browser' },
+  browser: { badge: 'TARAYICI', title: 'Tarayıcıda Müdahale Gerekli', defaultApp: 'browser' },
+  action: { badge: 'MÜDAHALE', title: 'Elle Müdahale Gerekli', defaultApp: '' },
 };
+
+const ALL_BROWSER_PROCS = ['chrome', 'msedge', 'brave', 'firefox', 'opera', 'vivaldi', 'Arc', 'zen', 'chromium', 'comet'];
 
 const APP_PROC_MAP = {
   chrome: ['chrome'],
   edge: ['msedge'],
+  msedge: ['msedge'],
   brave: ['brave'],
   firefox: ['firefox'],
   opera: ['opera'],
+  operagx: ['opera'],
   vivaldi: ['vivaldi'],
   arc: ['Arc'],
-  browser: ['chrome', 'msedge', 'brave', 'firefox'],
+  zen: ['zen'],
+  chromium: ['chromium'],
+  comet: ['comet'],
+  browser: ALL_BROWSER_PROCS,
 };
 
 const CAPTCHA_RE = /\b(captcha|recaptcha|hcaptcha|turnstile|arkose|datadome|verify\s+you\s+are\s+human|human\s+verification|anti-?bot|bot\s+do[gğ]rulama|robot\s+olmad[ıi][gğ][ıi]n[ıi]z|cloudflare\s+(challenge|verify|check|turnstile))\b/i;
-const TWOFA_RE = /\b(2fa|two-?factor|otp\s+code|sms\s+kodu|do[gğ]rulama\s+kodu|authenticator|manual\s+login|elle\s+giri[sş]|taray[ıi]c[ıi]da\s+giri[sş])\b/i;
-const ACTION_CUE_RE = /\b(please|complete|solve|manual|blocked|waiting|cannot\s+bypass|gated|interven|your\s+turn|l[üu]tfen|elle|ç[öo]z|ge[çc]|tamamla|m[üu]dahale|bekliyor|tak[ıi]ld[ıi]|onayla|taray[ıi]c[ıi]|chrome|browser)\b/i;
+const TWOFA_RE = /\b(2fa|two-?factor|otp\s+code|sms\s+kodu|do[gğ]rulama\s+kodu|authenticator|security\s+code|mfa)\b/i;
+const PASSWORD_RE = /\b(password|parola|[sş]ifre(\s+gir|\s+giri[sş]i|\s+bekliyor|\s+gerekli)?|manual\s+login|elle\s+giri[sş]|taray[ıi]c[ıi]da\s+giri[sş]|sign\s*in\s+manually|log\s*in\s+manually|session\s+expired|oturum\s+s[üu]resi)\b/i;
+const APPROVAL_RE = /\b(oauth\s+consent|izin\s+onay[ıi]|elle\s+onay|manuel\s+onay|onay\s+bekliyor|confirm\s+in\s+browser|approve\s+in\s+browser|grant\s+permission|consent\s+screen|payment\s+confirm|[öo]deme\s+onay[ıi]|3d\s*secure)\b/i;
+const ACTION_CUE_RE = /\b(please|complete|solve|enter|confirm|approve|manual|blocked|waiting|cannot\s+bypass|gated|interven|your\s+turn|l[üu]tfen|elle|ç[öo]z|ge[çc]|gir|tamamla|m[üu]dahale|bekliyor|tak[ıi]ld[ıi]|onayla|taray[ıi]c[ıi]|chrome|edge|brave|firefox|opera|vivaldi|browser)\b/i;
 
 function normType(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (s === 'captcha' || s === 'bot' || s === 'cloudflare') return 'captcha';
   if (s === '2fa' || s === 'otp' || s === 'mfa') return '2fa';
-  if (s === 'login' || s === 'auth' || s === 'signin') return 'login';
-  if (s === 'browser' || s === 'chrome' || s === 'web') return 'browser';
+  if (s === 'password' || s === 'pass' || s === 'sifre' || s === 'şifre' || s === 'parola') return 'password';
+  if (s === 'approval' || s === 'approve' || s === 'confirm' || s === 'onay' || s === 'oauth' || s === 'consent' || s === 'payment') return 'approval';
+  if (s === 'login' || s === 'auth' || s === 'signin' || s === 'giris' || s === 'giriş') return 'login';
+  if (s === 'browser' || s === 'chrome' || s === 'edge' || s === 'brave' || s === 'firefox' || s === 'opera' || s === 'vivaldi' || s === 'arc' || s === 'web') return 'browser';
   return 'action';
+}
+
+function detectBrowserFromText(text) {
+  const s = String(text || '').toLowerCase();
+  if (/\b(msedge|microsoft\s+edge|edge)\b/.test(s)) return 'edge';
+  if (/\bbrave\b/.test(s)) return 'brave';
+  if (/\bfirefox\b/.test(s)) return 'firefox';
+  if (/\bopera(\s*gx)?\b/.test(s)) return 'opera';
+  if (/\bvivaldi\b/.test(s)) return 'vivaldi';
+  if (/\bzen\s*browser\b/.test(s)) return 'zen';
+  if (/\bcomet\b/.test(s)) return 'comet';
+  if (/\bchrome\b/.test(s)) return 'chrome';
+  return 'browser';
+}
+
+function extractUrlFromText(text) {
+  const m = /https?:\/\/[^\s"'<>)\]]+/i.exec(String(text || ''));
+  return m ? m[0].replace(/[.,;:!?]+$/, '') : '';
 }
 
 function normApp(raw, type) {
@@ -69,29 +100,186 @@ function clip(s, n) {
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 }
 
-function focusExternalApp(appName) {
+function buildTabTokens({ url, tabTitle, title, message, type }) {
+  const strong = [];
+  const medium = [];
+  const weak = [];
+  const pushClean = (arr, v) => {
+    const t = String(v || '').trim().toLowerCase();
+    if (t.length >= 2 && !arr.includes(t)) arr.push(t);
+  };
+  if (tabTitle) pushClean(strong, tabTitle);
+  if (url) {
+    try {
+      const u = new URL(url);
+      const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+      pushClean(strong, host);
+      const parts = host.split('.').filter((p) => p.length >= 3 && !['com', 'net', 'org', 'gov', 'edu', 'app', 'dev', 'www', 'tr', 'co'].includes(p));
+      for (const p of parts) pushClean(medium, p);
+    } catch {}
+  }
+  const msgDomains = String(message || '').match(/\b[a-z0-9-]{3,}\.(?:com|net|org|io|dev|app|gov|edu|tr|co)\b/gi) || [];
+  for (const d of msgDomains) {
+    const clean = d.toLowerCase();
+    pushClean(medium, clean);
+    pushClean(medium, clean.split('.')[0]);
+  }
+  if (type === 'captcha') {
+    for (const k of ['just a moment', 'cloudflare', 'captcha', 'verify', 'human', 'robot', 'doğrulama', 'attention required']) pushClean(weak, k);
+  } else if (type === 'login' || type === 'password') {
+    for (const k of ['sign in', 'log in', 'login', 'giriş', 'şifre', 'password', 'oturum', 'hesap']) pushClean(weak, k);
+  } else if (type === '2fa') {
+    for (const k of ['verify', '2fa', 'otp', 'doğrulama', 'code', 'security', 'kod']) pushClean(weak, k);
+  } else if (type === 'approval') {
+    for (const k of ['authorize', 'consent', 'approve', 'confirm', 'onay', 'izin', 'oauth', '3d secure', 'ödeme']) pushClean(weak, k);
+  } else {
+    for (const k of ['verify', 'captcha', 'cloudflare', 'login', 'giriş', 'onay', 'doğrulama']) pushClean(weak, k);
+  }
+  return { strong, medium, weak };
+}
+
+function tryActivateCdpTab({ url, tabTitle, title, message, type }) {
+  const tokens = buildTabTokens({ url, tabTitle, title, message, type });
+  const ports = [9222, 9223, 9224];
+  const fetchJson = (port, reqPath) => new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: reqPath, timeout: 300 }, (res) => {
+      let data = '';
+      res.on('data', (c) => { data += c; if (data.length > 512 * 1024) req.destroy(); });
+      res.on('end', () => {
+        try { resolve(JSON.parse(data)); } catch { resolve(null); }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+  });
+  const scoreTarget = (t) => {
+    if (!t || t.type !== 'page' || !t.id) return 0;
+    const tUrl = String(t.url || '').toLowerCase();
+    const tTitle = String(t.title || '').toLowerCase();
+    let score = 0;
+    if (url && tUrl === String(url).toLowerCase()) score += 200;
+    else if (url && tUrl.startsWith(String(url).toLowerCase().split('?')[0])) score += 150;
+    for (const k of tokens.strong) if (tTitle.includes(k) || tUrl.includes(k)) score += 90;
+    for (const k of tokens.medium) if (tTitle.includes(k) || tUrl.includes(k)) score += 50;
+    for (const k of tokens.weak) if (tTitle.includes(k) || tUrl.includes(k)) score += 20;
+    return score;
+  };
+  return Promise.all(ports.map(async (port) => {
+    const list = await fetchJson(port, '/json/list');
+    if (!Array.isArray(list)) return null;
+    let best = null;
+    let bestScore = 0;
+    for (const t of list) {
+      const s = scoreTarget(t);
+      if (s > bestScore) { bestScore = s; best = t; }
+    }
+    if (best && bestScore >= 20) {
+      await fetchJson(port, `/json/activate/${encodeURIComponent(best.id)}`);
+      return { port, title: best.title || '', url: best.url || '' };
+    }
+    return null;
+  })).then((res) => res.find(Boolean) || null).catch(() => null);
+}
+
+function focusExternalApp(appName, opts = {}) {
   if (process.platform !== 'win32') return false;
   const key = String(appName || '').trim().toLowerCase();
-  const names = APP_PROC_MAP[key] || (key && /^[a-z0-9._-]+$/i.test(key) ? [key] : ['chrome', 'msedge', 'brave', 'firefox']);
-  const arr = names.map((n) => `'${n.replace(/'/g, "''")}'`).join(',');
-  const script = [
-    "Add-Type -Namespace FTermAlert -Name Win -MemberDefinition '",
-    '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);',
-    '  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);',
-    '  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);\'',
-    `$targets = @(${arr})`,
-    'foreach ($n in $targets) {',
-    '  $procs = Get-Process -Name $n -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }',
-    '  foreach ($p in $procs) {',
-    '    $h = $p.MainWindowHandle',
-    '    if ([FTermAlert.Win]::IsIconic($h)) { [void][FTermAlert.Win]::ShowWindowAsync($h, 9) }',
-    '    if (-not [FTermAlert.Win]::SetForegroundWindow($h)) { [void](New-Object -ComObject WScript.Shell).AppActivate([int]$p.Id) }',
-    '    exit 0',
-    '  }',
-    '}',
-  ].join('\n');
-  const encoded = Buffer.from(script, 'utf16le').toString('base64');
-  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, timeout: 8000 }, () => {});
+  const isBrowserKey = !key || Object.prototype.hasOwnProperty.call(APP_PROC_MAP, key);
+  const names = APP_PROC_MAP[key] || (key && /^[a-z0-9._-]+$/i.test(key) ? [key] : ALL_BROWSER_PROCS);
+  const tokens = buildTabTokens(opts);
+
+  const runPsFocus = (extraStrong = '') => {
+    const strongList = extraStrong ? [extraStrong.toLowerCase(), ...tokens.strong] : tokens.strong;
+    const psArr = (list) => list.map((s) => `'${String(s).replace(/'/g, "''")}'`).join(',');
+    const script = [
+      'Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue',
+      'Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue',
+      "Add-Type -Namespace FTermAlert -Name Win -MemberDefinition '",
+      '  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);',
+      '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);',
+      '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+      '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
+      '  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder sb, int max);',
+      '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);',
+      '  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);',
+      '  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);\'',
+      `$targets = @(${psArr(names)})`,
+      `$strong = @(${psArr(strongList)})`,
+      `$medium = @(${psArr(tokens.medium)})`,
+      `$weak = @(${psArr(tokens.weak)})`,
+      `$isBrowser = $${isBrowserKey ? 'true' : 'false'}`,
+      'function Score-Text([string]$t) {',
+      '  if (-not $t) { return 0 }',
+      '  $l = $t.ToLowerInvariant(); $sc = 0',
+      '  foreach ($k in $strong) { if ($k -and $l.Contains($k)) { $sc += 100 } }',
+      '  foreach ($k in $medium) { if ($k -and $l.Contains($k)) { $sc += 55 } }',
+      '  foreach ($k in $weak) { if ($k -and $l.Contains($k)) { $sc += 20 } }',
+      '  return $sc',
+      '}',
+      'function Bring-Front([IntPtr]$h, [int]$pidVal) {',
+      '  if ([FTermAlert.Win]::IsIconic($h)) { [void][FTermAlert.Win]::ShowWindowAsync($h, 9) }',
+      '  if (-not [FTermAlert.Win]::SetForegroundWindow($h)) { [void](New-Object -ComObject WScript.Shell).AppActivate($pidVal) }',
+      '}',
+      '$pidSet = New-Object System.Collections.Generic.HashSet[int]',
+      'foreach ($n in $targets) {',
+      '  foreach ($p in (Get-Process -Name $n -ErrorAction SilentlyContinue)) { [void]$pidSet.Add([int]$p.Id) }',
+      '}',
+      'if ($pidSet.Count -eq 0) { exit 0 }',
+      '$wins = New-Object System.Collections.ArrayList',
+      '$cb = [FTermAlert.Win+EnumWindowsProc]{ param($h,$l)',
+      '  if (-not [FTermAlert.Win]::IsWindowVisible($h)) { return $true }',
+      '  $wpid = [uint32]0; [void][FTermAlert.Win]::GetWindowThreadProcessId($h, [ref]$wpid)',
+      '  if ($pidSet.Contains([int]$wpid)) {',
+      '    $sb = New-Object System.Text.StringBuilder 512',
+      '    $len = [FTermAlert.Win]::GetWindowText($h, $sb, 512)',
+      '    if ($len -gt 0) { [void]$wins.Add([pscustomobject]@{ H=$h; Pid=[int]$wpid; Title=$sb.ToString() }) }',
+      '  }',
+      '  return $true',
+      '}',
+      '[void][FTermAlert.Win]::EnumWindows($cb, [IntPtr]::Zero)',
+      'if ($wins.Count -eq 0) { exit 0 }',
+      '$bestWin = $wins[0]; $bestTab = $null; $bestScore = 0',
+      'foreach ($w in $wins) {',
+      '  $ws = Score-Text $w.Title',
+      '  if ($ws -gt $bestScore) { $bestScore = $ws; $bestWin = $w; $bestTab = $null }',
+      '  if ($isBrowser -and ($strong.Count -gt 0 -or $medium.Count -gt 0 -or $weak.Count -gt 0)) {',
+      '    try {',
+      '      $root = [System.Windows.Automation.AutomationElement]::FromHandle($w.H)',
+      '      if ($root) {',
+      '        $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)',
+      '        $tabs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)',
+      '        for ($i = 0; $i -lt $tabs.Count; $i++) {',
+      '          $tab = $tabs.Item($i)',
+      '          $ts = Score-Text $tab.Current.Name',
+      '          if ($ts -gt $bestScore) { $bestScore = $ts; $bestWin = $w; $bestTab = $tab }',
+      '        }',
+      '      }',
+      '    } catch {}',
+      '  }',
+      '}',
+      'Bring-Front $bestWin.H $bestWin.Pid',
+      'if ($bestTab) {',
+      '  try {',
+      '    $sel = $null',
+      '    if ($bestTab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sel)) { $sel.Select() }',
+      '    else {',
+      '      $inv = $null',
+      '      if ($bestTab.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) { $inv.Invoke() }',
+      '    }',
+      '  } catch {}',
+      '}',
+    ].join('\n');
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, timeout: 10000 }, () => {});
+  };
+
+  if (isBrowserKey) {
+    tryActivateCdpTab(opts).then((cdpHit) => {
+      runPsFocus(cdpHit && cdpHit.title ? cdpHit.title : '');
+    });
+  } else {
+    runPsFocus('');
+  }
   return true;
 }
 
@@ -100,11 +288,12 @@ function installHelperScripts() {
     fs.mkdirSync(ORBITERM_DIR, { recursive: true });
     const ps1 = [
       'param(',
-      '  [string]$Type = "captcha",',
-      '  [string]$App = "chrome",',
+      '  [string]$Type = "action",',
+      '  [string]$App = "browser",',
       '  [string]$Title = "",',
       '  [string]$Msg = "Elle müdahale bekleniyor",',
       '  [string]$Url = "",',
+      '  [string]$TabTitle = "",',
       '  [string]$SessionId = "",',
       '  [string]$Chat = ""',
       ')',
@@ -114,7 +303,7 @@ function installHelperScripts() {
       '$dropFile = Join-Path $dir "human-alerts.jsonl"',
       '$payload = @{',
       '  type = $Type; app = $App; title = $Title; message = $Msg;',
-      '  url = $Url; sessionId = $SessionId; chat = $Chat; ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+      '  url = $Url; tabTitle = $TabTitle; sessionId = $SessionId; chat = $Chat; ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
       '} | ConvertTo-Json -Compress',
       '$sent = $false',
       'if (Test-Path $epFile) {',
@@ -239,7 +428,9 @@ function createHumanAlerts({
     const appName = normApp(raw.app, type);
     const title = clip(raw.title || meta.title, 72);
     const message = clip(raw.message || raw.msg || 'Devam etmek için elle müdahale gerekiyor.', 220);
-    const url = typeof raw.url === 'string' && /^https?:\/\//i.test(raw.url.trim()) ? raw.url.trim() : '';
+    const rawUrl = typeof raw.url === 'string' && /^https?:\/\//i.test(raw.url.trim()) ? raw.url.trim() : extractUrlFromText(message);
+    const url = rawUrl;
+    const tabTitle = clip(raw.tabTitle || raw.tab || '', 96);
     const sessionId = typeof raw.sessionId === 'string' && raw.sessionId.trim() ? raw.sessionId.trim() : null;
     const tabId = typeof raw.tabId === 'string' && raw.tabId.trim() ? raw.tabId.trim() : null;
     const chat = clip(raw.chat || '', 60);
@@ -264,6 +455,7 @@ function createHumanAlerts({
       title,
       message,
       url,
+      tabTitle,
       sessionId,
       tabId,
       chat,
@@ -278,23 +470,8 @@ function createHumanAlerts({
     active.set(alert.id, alert);
     syncWindow(true);
 
+    // Notification comes ONLY from F-Term's floating banner (+ chime + taskbar flash); no Windows toast overlap.
     try { flashDashboard && flashDashboard(); } catch {}
-    try {
-      if (Notification && Notification.isSupported()) {
-        const n = new Notification({
-          title: `[${alert.badge}] ${alert.title}`,
-          body: alert.chat ? `${alert.chat} · ${alert.message}` : alert.message,
-          silent: true,
-          urgency: 'critical',
-        });
-        n.on('click', () => {
-          if (alert.app) focusExternalApp(alert.app);
-          else if (alert.url && openExternal) openExternal(alert.url);
-          else if (alert.sessionId && focusChat) focusChat(alert.sessionId, alert.tabId);
-        });
-        n.show();
-      }
-    } catch {}
 
     return alert;
   }
@@ -312,7 +489,7 @@ function createHumanAlerts({
     active.delete(id);
     syncWindow(false);
     if (resume) {
-      const sent = writeToChat && writeToChat(alert.sessionId, alert.tabId, 'Çözdüm, devam edebilirsin.\r');
+      const sent = writeToChat && writeToChat(alert.sessionId, alert.tabId, 'Çözdüm, devam edebilirsin.', alert.chat);
       if (!sent && focusChat) focusChat(alert.sessionId, alert.tabId);
     }
     return true;
@@ -321,13 +498,18 @@ function createHumanAlerts({
   function focusTarget(id) {
     const alert = active.get(id);
     if (!alert) return false;
-    if (alert.app) {
-      focusExternalApp(alert.app);
-      if (alert.url && openExternal && alert.app === 'url') openExternal(alert.url);
-      return true;
-    }
-    if (alert.url && openExternal) {
-      openExternal(alert.url);
+    if (alert.app || alert.url || alert.tabTitle) {
+      if (alert.app === 'url' && alert.url && openExternal) {
+        openExternal(alert.url);
+        return true;
+      }
+      focusExternalApp(alert.app || 'browser', {
+        url: alert.url,
+        tabTitle: alert.tabTitle,
+        title: alert.title,
+        message: alert.message,
+        type: alert.type,
+      });
       return true;
     }
     if (focusChat) focusChat(alert.sessionId, alert.tabId);
@@ -371,7 +553,7 @@ function createHumanAlerts({
       watcher = fs.watch(DROPBOX_FILE, () => processDropbox());
       watcher.on('error', () => {});
     } catch {}
-    pollTimer = setInterval(processDropbox, 2500);
+    pollTimer = setInterval(processDropbox, watcher ? 10_000 : 2500);
     if (pollTimer.unref) pollTimer.unref();
   }
 
@@ -420,6 +602,7 @@ function createHumanAlerts({
       if (err && err.code === 'EADDRINUSE') {
         try {
           server = http.createServer(handler);
+          server.on('error', () => {});
           server.listen(0, '127.0.0.1', () => writeEndpoint(server.address().port));
         } catch {}
       }
@@ -437,27 +620,52 @@ function createHumanAlerts({
       return;
     }
     const present = new Set();
+    let dismissedAny = false;
     for (const s of liveList) {
       if (!s || !s.sessionId) continue;
       const key = s.convId || s.sessionId;
       present.add(key);
+      // If a session with an open alert is already busy/working again, dismiss it automatically.
+      if (s.status === 'busy' || s.status === 'working' || s.status === 'running') {
+        const nowMs = Date.now();
+        for (const [aid, al] of active) {
+          const sameSession = al.sessionId === key || al.sessionId === s.sessionId || (s.tab && al.tabId === s.tab) || (al.chat && s.title && al.chat.toLowerCase() === String(s.title).toLowerCase());
+          if (sameSession && (al.source === 'auto' || nowMs - (al.createdAt || 0) > 4000)) {
+            active.delete(aid);
+            dismissedAny = true;
+          }
+        }
+        continue;
+      }
       const text = [s.waitingFor || '', s.actionLabel || '', s.lastReply || '', s.summary || ''].filter(Boolean).join(' · ').trim();
       if (!text) continue;
       const prev = autoSeen.get(key);
       autoSeen.set(key, text);
       if (!primed || prev === text) continue;
       if (s.status !== 'waiting' && s.status !== 'idle') continue;
+      // Only fire auto alerts for fresh events (avoid firing 2 minutes late on stale replies).
+      const ts = Number(s.actionSince || s.statusSince || s.lastAt || s.updatedAt || s.ts || 0);
+      if (!s.waitingFor && ts > 0 && Date.now() - ts > 30_000) continue;
 
       const isCaptcha = CAPTCHA_RE.test(text);
       const isTwoFa = TWOFA_RE.test(text);
-      if (!isCaptcha && !isTwoFa) continue;
+      const isPassword = PASSWORD_RE.test(text);
+      const isApproval = APPROVAL_RE.test(text);
+      if (!isCaptcha && !isTwoFa && !isPassword && !isApproval) continue;
       if (!s.waitingFor && !ACTION_CUE_RE.test(text)) continue;
 
-      const type = isCaptcha ? 'captcha' : (/login|giri[sş]/i.test(text) ? 'login' : '2fa');
-      const appHint = /edge/i.test(text) ? 'edge' : /brave/i.test(text) ? 'brave' : /firefox/i.test(text) ? 'firefox' : 'chrome';
+      const type = isCaptcha
+        ? 'captcha'
+        : isTwoFa
+          ? '2fa'
+          : isApproval
+            ? 'approval'
+            : (/[sş]ifre|password|parola/i.test(text) ? 'password' : 'login');
+      const appHint = detectBrowserFromText(text);
       raise({
         type,
         app: appHint,
+        url: extractUrlFromText(text),
         message: clip(text, 200),
         sessionId: key,
         tabId: s.tab || null,
@@ -466,6 +674,7 @@ function createHumanAlerts({
       });
     }
     for (const k of autoSeen.keys()) if (!present.has(k)) autoSeen.delete(k);
+    if (dismissedAny) syncWindow(false);
     primed = true;
   }
 

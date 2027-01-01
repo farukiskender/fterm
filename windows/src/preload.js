@@ -148,6 +148,7 @@ if (full) {
       setPin: (pin) => ipcRenderer.invoke('face:setPin', pin),
       clearPin: () => ipcRenderer.invoke('face:clearPin'),
       verifyPin: (pin) => ipcRenderer.invoke('face:verifyPin', pin),
+      verifyFace: (candidates) => ipcRenderer.invoke('face:verifyFace', candidates),
       setLocked: (locked, reason) => ipcRenderer.invoke('face:setLocked', locked, reason),
       onState: (cb) => ipcRenderer.on('face:state', (_e, st) => cb(st)),
     });

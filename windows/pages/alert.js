@@ -44,16 +44,33 @@
     return `${min}d ${sec % 60}s`;
   }
 
-  function appLabel(app) {
-    const m = { chrome: "Chrome'u Öne Getir", edge: "Edge'i Öne Getir", brave: "Brave'i Öne Getir", firefox: "Firefox'u Öne Getir", browser: 'Tarayıcıyı Öne Getir' };
-    return m[String(app || '').toLowerCase()] || (app ? `${app} Öne Getir` : 'Sayfayı Aç');
+  function appLabel(app, hasTab) {
+    const k = String(app || '').toLowerCase();
+    const names = {
+      chrome: 'Chrome',
+      edge: 'Edge',
+      msedge: 'Edge',
+      brave: 'Brave',
+      firefox: 'Firefox',
+      opera: 'Opera',
+      operagx: 'Opera',
+      vivaldi: 'Vivaldi',
+      arc: 'Arc',
+      zen: 'Zen',
+      chromium: 'Chromium',
+      comet: 'Comet',
+      browser: 'Tarayıcı',
+    };
+    const label = names[k];
+    if (label) return hasTab ? `${label} Sekmesini Öne Getir` : `${label} Sekmesine Git`;
+    return app ? `${app} Öne Getir` : 'Sekmeyi Öne Getir';
   }
 
   function render() {
     stack.innerHTML = items.map((a) => {
-      const hasFocusBtn = !!(a.app || a.url);
-      const hasChat = !!(a.sessionId || a.tabId);
-      const meta = [a.chat, a.app ? a.app.toUpperCase() : ''].filter(Boolean).join(' · ');
+      const hasTab = !!(a.url || a.tabTitle);
+      const hasFocusBtn = !!(a.app || hasTab);
+      const meta = [a.chat, a.tabTitle || '', a.app ? a.app.toUpperCase() : ''].filter(Boolean).join(' · ');
       return (
         `<div class="ha-card" data-id="${esc(a.id)}" data-type="${esc(a.type)}">` +
           `<div class="ha-head">` +
@@ -66,8 +83,8 @@
           `<div class="ha-title">${esc(a.title)}</div>` +
           `<div class="ha-msg">${esc(a.message)}</div>` +
           `<div class="ha-acts">` +
-            (hasFocusBtn ? `<button type="button" class="ha-btn focus" data-act="focus">${esc(appLabel(a.app))}</button>` : '') +
-            `<button type="button" class="ha-btn done" data-act="${hasChat ? 'resume' : 'dismiss'}">${hasChat ? 'Çözdüm · Devam Et' : 'Çözdüm / Tamam'}</button>` +
+            (hasFocusBtn ? `<button type="button" class="ha-btn focus" data-act="focus">${esc(appLabel(a.app, hasTab))}</button>` : '') +
+            `<button type="button" class="ha-btn done" data-act="resume">Çözdüm · Devam Et</button>` +
           `</div>` +
         `</div>`
       );
@@ -90,16 +107,25 @@
     else if (act === 'focus') api.action({ type: 'focus', id });
   });
 
-  setInterval(() => {
-    for (const el of stack.querySelectorAll('.ha-age[data-ts]')) {
-      el.textContent = ageText(Number(el.dataset.ts));
+  let ageTimer = null;
+  function syncAgeTimer() {
+    if (items.length && !ageTimer) {
+      ageTimer = setInterval(() => {
+        for (const el of stack.querySelectorAll('.ha-age[data-ts]')) {
+          el.textContent = ageText(Number(el.dataset.ts));
+        }
+      }, 1000);
+    } else if (!items.length && ageTimer) {
+      clearInterval(ageTimer);
+      ageTimer = null;
     }
-  }, 1000);
+  }
 
   if (api && api.onList) {
     api.onList((payload) => {
       items = Array.isArray(payload && payload.items) ? payload.items : [];
       render();
+      syncAgeTimer();
       if (payload && payload.chime) playAlertChime();
     });
   }

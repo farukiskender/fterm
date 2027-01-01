@@ -688,14 +688,24 @@ function agyConversation(db, cwd, root, since = 0, cmd = '', claimed = new Set()
       return false;
     }
   };
-  const cols = 'conversation_id, title, status, workspace_uris, last_modified_time';
+  const colsWithPreview = 'conversation_id, title, preview, status, workspace_uris, last_modified_time';
+  const colsBasic = 'conversation_id, title, status, workspace_uris, last_modified_time';
+  let cols = colsWithPreview;
+  const queryOne = (id) => {
+    for (const c of [cols, colsBasic]) {
+      try {
+        const r = db.prepare(`SELECT ${c} FROM conversation_summaries WHERE conversation_id = ?`).get(id);
+        cols = c;
+        return r;
+      } catch {}
+    }
+    return null;
+  };
   const explicitMatch = /(?:--conversation|-r|--resume)(?:=|\s+)["']?([0-9a-fA-F-]{36})["']?/i.exec(cmd || '');
   const explicitId = explicitMatch ? explicitMatch[1] : stickyId;
   if (explicitId) {
-    try {
-      const r = db.prepare(`SELECT ${cols} FROM conversation_summaries WHERE conversation_id = ?`).get(explicitId);
-      if (r) return r;
-    } catch {}
+    const r = queryOne(explicitId);
+    if (r) return r;
   }
   const cont = /(?:^|\s)(?:-c|--continue)(?:\s|$)/i.test(cmd || '');
   const mtimeOf = (p) => {
@@ -735,16 +745,22 @@ function agyConversation(db, cwd, root, since = 0, cmd = '', claimed = new Set()
   };
   let rows = [];
   // Older CLIs' lists have no app_data_dir.
-  for (const where of [
-    "nesting_depth = 0 AND IFNULL(app_data_dir, '') != 'antigravity' AND IFNULL(parent_conversation_id, '') = '' AND IFNULL(agent_name, '') = ''",
-    "nesting_depth = 0 AND IFNULL(parent_conversation_id, '') = '' AND IFNULL(agent_name, '') = ''",
-    "nesting_depth = 0 AND IFNULL(app_data_dir, '') != 'antigravity'",
-    'nesting_depth = 0',
-  ]) {
-    try {
-      rows = db.prepare(`SELECT ${cols} FROM conversation_summaries WHERE ${where} ORDER BY last_modified_time DESC LIMIT 40`).all();
-      break;
-    } catch {}
+  for (const c of [colsWithPreview, colsBasic]) {
+    let found = false;
+    for (const where of [
+      "nesting_depth = 0 AND IFNULL(app_data_dir, '') != 'antigravity' AND IFNULL(parent_conversation_id, '') = '' AND IFNULL(agent_name, '') = ''",
+      "nesting_depth = 0 AND IFNULL(parent_conversation_id, '') = '' AND IFNULL(agent_name, '') = ''",
+      "nesting_depth = 0 AND IFNULL(app_data_dir, '') != 'antigravity'",
+      'nesting_depth = 0',
+    ]) {
+      try {
+        rows = db.prepare(`SELECT ${c} FROM conversation_summaries WHERE ${where} ORDER BY last_modified_time DESC LIMIT 40`).all();
+        cols = c;
+        found = true;
+        break;
+      } catch {}
+    }
+    if (found) break;
   }
   for (const r of rows) {
     if (claimed.has(r.conversation_id)) continue;
@@ -756,9 +772,7 @@ function agyConversation(db, cwd, root, since = 0, cmd = '', claimed = new Set()
   }
   for (const id of lastIds) {
     if (seenIds.has(id)) continue;
-    try {
-      consider(db.prepare(`SELECT ${cols} FROM conversation_summaries WHERE conversation_id = ?`).get(id));
-    } catch {}
+    consider(queryOne(id));
   }
   return best ? best.r : null;
 }
@@ -2029,6 +2043,7 @@ class RadarEngine {
       out.push({
         sessionId: S.id, pid: S.pid, cwd: S.cwd, status: this.shownStatus(S, mine, now),
         name: S.name || S.id.slice(0, 8), title: this.named(S.id, null, S.title || ''), prompt: S.lastPrompt || '', waitingFor: S.waitingFor ?? null,
+        lastReply: S.lastSay || S.lastReply || '',
         host: this.hostLabel(S), tab: typeof S.hostTab === 'string' ? S.hostTab : null, statusSince: S.statusSince || 0,
         // Its Claude account, and a usage limit hit by the process running it now (after a switch the old account's error is
         // still the transcript's last record until the next reply, and it is not the new account's).
@@ -2047,6 +2062,7 @@ class RadarEngine {
       const { status, waiting } = this.otherStatus(O);
       out.push({
         sessionId: O.id, convId: otherConv(O), pid: O.pid, cwd: O.cwd, status, waitingFor: waiting, name: O.tool, title: this.named(O.id, otherConv(O), O.title || O.prompt || baseName(O.cwd)),
+        lastReply: O.lastSay || O.lastReply || O.say || '',
         host: O.hostTab != null ? 'app' : 'term', tab: typeof O.hostTab === 'string' ? O.hostTab : null, ai: true,
         statusSince: O.statusSince || 0, ctx: O.ctx, ctxMax: O.ctxMax, tools: O.tools, web: O.web, errors: O.errors,
         // What its records give (Codex's log, Antigravity's databases): its model (the tool's name until they tell), its
@@ -2129,7 +2145,7 @@ class RadarEngine {
     let psTick = 0;
     this.every(1, () => {
       const m = global.__ftermPowerMode || (global.__ftermPowerSave ? 'ps' : 'normal');
-      const step = m === 'ups' ? 5 : (m === 'ps' ? 2 : 1);
+      const step = m === 'ups' ? 5 : (m === 'ps' || global.__ftermSlowPoll ? 2 : 1);
       if (step > 1 && (++psTick % step) !== 0) return;
       const w = this.watchers;
       if (this.due('registry', w.registry ? 5000 : 1000)) this.pollRegistry();
@@ -2141,7 +2157,7 @@ class RadarEngine {
     let procTick = 0;
     this.every(3, () => {
       const m = global.__ftermPowerMode || (global.__ftermPowerSave ? 'ps' : 'normal');
-      const step = m === 'ups' ? 5 : (m === 'ps' ? 2 : 1);
+      const step = m === 'ups' ? 5 : (m === 'ps' || global.__ftermSlowPoll ? 2 : 1);
       if (step > 1 && (++procTick % step) !== 0) return;
       if (this.sessions.size > 0 || this.checking.size > 0) this.pollProcesses();
     });
@@ -4196,7 +4212,7 @@ class RadarEngine {
       // The conversation its CLI's log says it resumed, streamed, or sent the user's message to (exact PID match).
       const logged = this.agyTurns.get(O.id);
       if (logged && logged.conversation) stickyId = logged.conversation;
-      const row = agyConversation(db, cwd, root, O.firstTs - 2000, O.cmd || '', claimed, stickyId);
+      const row = agyConversation(db, cwd, root, O.firstTs - 5000, O.cmd || '', claimed, stickyId);
       if (!row) {
         // Nothing sent from this folder yet: the user's turn (its screen redrawing is no work, as its CPU said).
         if (O.turnOpen !== false || O.convId != null) {
@@ -4241,9 +4257,10 @@ class RadarEngine {
         O.transcriptOpen = false;
         if (O.runningBgTasks) O.runningBgTasks.clear();
       }
-      if (O.turnOpen !== open || O.title !== row.title || O.convId !== id) {
+      const nextTitle = clip(redact(row.title || row.preview || O.prompt || ''), 90);
+      if (O.turnOpen !== open || O.title !== nextTitle || O.convId !== id) {
         O.turnOpen = open;
-        O.title = row.title || '';
+        O.title = nextTitle;
         O.convId = id;
         this.stateDirty = true;
       }
@@ -5347,7 +5364,7 @@ class RadarEngine {
       const tabMeta = O.hostTab && this.chatMeta ? this.chatMeta(O.hostTab) : null;
       const convId = otherConv(O) || (tabMeta && tabMeta.sessionId) || null;
       list.push({
-        id: O.id, name: O.tool, title: this.named(O.id, convId, O.title || (tabMeta && tabMeta.title) || baseName(O.cwd)), lastPrompt: O.prompt || '', cwd: cwdLabel(O.cwd), branch: '',
+        id: O.id, name: O.tool, title: this.named(O.id, convId, O.title || O.prompt || (tabMeta && tabMeta.title) || baseName(O.cwd)), lastPrompt: O.prompt || '', cwd: cwdLabel(O.cwd), branch: '',
         tool: O.tool,
         model: O.model || O.tool, effort: O.effort || '', status, live, statusSince: live ? O.statusSince : O.endedAt,
         cpu: O.cpu, mem: O.mem || 0, kind: '', entry: '', firstTs: O.firstTs, lastTs: O.lastTs, ctx: O.ctx || 0, ctxMax: O.ctxMax || 0, turnMs: 0,

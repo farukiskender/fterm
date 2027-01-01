@@ -1520,7 +1520,8 @@ async function exportBackup(connOrId, filePath) {
               const nn = c.IS_NULLABLE === 'NO' ? ' NOT NULL' : '';
               return `  ${quoteIdent('mssql', c.COLUMN_NAME)} ${dt}${nn}`;
             });
-            lines.push(`IF OBJECT_ID(N'${t.schema}.${t.name}', N'U') IS NULL\nCREATE TABLE ${target} (\n${colDefs.join(',\n')}\n);`, '');
+            const safeObj = `${t.schema}.${t.name}`.replace(/'/g, "''");
+            lines.push(`IF OBJECT_ID(N'${safeObj}', N'U') IS NULL\nCREATE TABLE ${target} (\n${colDefs.join(',\n')}\n);`, '');
           }
           const r = await client.request().query(`SELECT * FROM ${qualifyTable('mssql', t.name, t.schema)}`);
           const rows = r.recordset || [];

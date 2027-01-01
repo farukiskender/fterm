@@ -7,8 +7,10 @@ const { ipcMain, dialog } = require('electron');
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', '.next', '.turbo', '__pycache__', 'bin', 'obj', '.vs']);
 
-function registerVscIpc({ getDash, files, onOpenFile, onOpenTerminal }) {
-  ipcMain.handle('vsc:pickFolder', async () => {
+function registerVscIpc({ getDash, isDashSender, files, onOpenFile, onOpenTerminal }) {
+  const allow = (e) => !isDashSender || isDashSender(e);
+  ipcMain.handle('vsc:pickFolder', async (e) => {
+    if (!allow(e)) return { canceled: true };
     const res = await dialog.showOpenDialog(getDash() || undefined, {
       properties: ['openDirectory'],
       title: 'Open Folder in VSC Mode',
@@ -17,7 +19,8 @@ function registerVscIpc({ getDash, files, onOpenFile, onOpenTerminal }) {
     return { ok: true, dir: res.filePaths[0] };
   });
 
-  ipcMain.handle('vsc:listDir', async (_e, dirPath) => {
+  ipcMain.handle('vsc:listDir', async (e, dirPath) => {
+    if (!allow(e)) return { ok: false, items: [] };
     if (!dirPath || typeof dirPath !== 'string') return { ok: false, items: [] };
     try {
       const entries = await fsp.readdir(dirPath, { withFileTypes: true });
@@ -41,7 +44,8 @@ function registerVscIpc({ getDash, files, onOpenFile, onOpenTerminal }) {
     }
   });
 
-  ipcMain.handle('vsc:createFile', async (_e, dirPath, name) => {
+  ipcMain.handle('vsc:createFile', async (e, dirPath, name) => {
+    if (!allow(e)) return { ok: false, error: 'Forbidden' };
     if (!dirPath || !name) return { ok: false, error: 'Missing path or name' };
     const clean = path.basename(String(name).trim());
     if (!clean) return { ok: false, error: 'Invalid file name' };
@@ -56,7 +60,8 @@ function registerVscIpc({ getDash, files, onOpenFile, onOpenTerminal }) {
     }
   });
 
-  ipcMain.handle('vsc:createFolder', async (_e, dirPath, name) => {
+  ipcMain.handle('vsc:createFolder', async (e, dirPath, name) => {
+    if (!allow(e)) return { ok: false, error: 'Forbidden' };
     if (!dirPath || !name) return { ok: false, error: 'Missing path or name' };
     const clean = path.basename(String(name).trim());
     if (!clean) return { ok: false, error: 'Invalid folder name' };
@@ -69,7 +74,8 @@ function registerVscIpc({ getDash, files, onOpenFile, onOpenTerminal }) {
     }
   });
 
-  ipcMain.handle('vsc:openFile', async (_e, filePath, line, cwd) => {
+  ipcMain.handle('vsc:openFile', async (e, filePath, line, cwd) => {
+    if (!allow(e)) return { ok: false };
     if (!filePath || typeof filePath !== 'string') return { ok: false };
     const resolved = path.resolve(filePath);
     if (!fs.existsSync(resolved)) return { ok: false, error: 'File not found' };
@@ -78,12 +84,14 @@ function registerVscIpc({ getDash, files, onOpenFile, onOpenTerminal }) {
     return { ok: true, path: resolved };
   });
 
-  ipcMain.handle('vsc:openTerminal', (_e, cwd) => {
+  ipcMain.handle('vsc:openTerminal', (e, cwd) => {
+    if (!allow(e)) return { ok: false };
     onOpenTerminal(cwd);
     return { ok: true };
   });
 
-  ipcMain.handle('vsc:search', async (_e, rootDir, query) => {
+  ipcMain.handle('vsc:search', async (e, rootDir, query) => {
+    if (!allow(e)) return { ok: false, matches: [] };
     const q = String(query || '').trim();
     if (!rootDir || !q) return { ok: true, matches: [] };
     const lowQ = q.toLowerCase();

@@ -138,6 +138,8 @@
     sideEl.hidden = false;
     edShellEl.hidden = false;
     extMountEl.hidden = true;
+    const appEl = document.getElementById('app');
+    if (extViewEl && appEl && extViewEl.parentElement === extMountEl) appEl.prepend(extViewEl);
     window.ExtensionsView?.setVisible?.(false);
 
     if (rail === 'explorer') {
@@ -412,6 +414,8 @@
       renderEditorChrome();
       if (activeTab && rail !== 'extensions') await FE?.show(activeTab);
     } else {
+      const appEl = document.getElementById('app');
+      if (extViewEl && appEl && extViewEl.parentElement === extMountEl) appEl.prepend(extViewEl);
       window.ExtensionsView?.setVisible?.(false);
     }
   }

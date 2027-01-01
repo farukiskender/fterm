@@ -29,7 +29,9 @@ html, body {
 }
 
 .ha-card[data-type="2fa"],
-.ha-card[data-type="login"] {
+.ha-card[data-type="login"],
+.ha-card[data-type="password"],
+.ha-card[data-type="approval"] {
   border-color: rgba(255, 179, 64, 0.68);
   border-left-color: #ffa502;
   background: linear-gradient(155deg, rgba(32, 23, 12, 0.96) 0%, rgba(16, 14, 16, 0.97) 100%);
@@ -53,7 +55,9 @@ html, body {
 }
 
 .ha-card[data-type="2fa"] .ha-dot,
-.ha-card[data-type="login"] .ha-dot {
+.ha-card[data-type="login"] .ha-dot,
+.ha-card[data-type="password"] .ha-dot,
+.ha-card[data-type="approval"] .ha-dot {
   background: #ffa502;
   box-shadow: 0 0 10px #ffa502;
 }
@@ -76,7 +80,9 @@ html, body {
 }
 
 .ha-card[data-type="2fa"] .ha-badge,
-.ha-card[data-type="login"] .ha-badge {
+.ha-card[data-type="login"] .ha-badge,
+.ha-card[data-type="password"] .ha-badge,
+.ha-card[data-type="approval"] .ha-badge {
   background: rgba(255, 165, 2, 0.2);
   color: #ffd07a;
   border-color: rgba(255, 165, 2, 0.45);

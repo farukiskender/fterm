@@ -6,7 +6,7 @@
   if (!navBtn || !view) return;
 
   const PRODUCTIVE_RE = /^(code|antigravity|windowsterminal|powershell|cmd|youtube studio|cursor|webstorm|idea64|devenv)$/i;
-  const BREAK_RE = /^(youtube|twitter|instagram|tiktok|reddit|twitch|discord|netflix|spotify|facebook)$/i;
+  const BREAK_RE = /^(youtube|twitter|instagram|tiktok|reddit|twitch|discord|netflix|spotify|facebook|steam|epicgameslauncher|riotclient|valorant|leagueoflegends|cs2|dota2|minecraft|roblox|fortnite|gta5|overwatch|r5apex|eldenring|cyberpunk2077|witcher3|javaw)$/i;
 
   let pollTimer = null;
   let selectedDate = null;
@@ -66,10 +66,8 @@
   }
 
   function syncPosition() {
-    const topEl = document.getElementById('top');
-    if (!topEl) return;
-    const rect = topEl.getBoundingClientRect();
-    if (rect.bottom > 20) view.style.top = `${Math.round(rect.bottom + 8)}px`;
+    view.style.top = '';
+    view.style.bottom = '';
   }
 
   function renderHourly(hourly, isToday) {

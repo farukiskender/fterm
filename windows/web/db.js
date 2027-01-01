@@ -92,18 +92,8 @@
   }
 
   function syncPosition() {
-    const topEl = document.getElementById('top');
-    const tickerEl = document.getElementById('ticker');
-    if (topEl) {
-      const rect = topEl.getBoundingClientRect();
-      if (rect.bottom > 20) view.style.top = `${Math.round(rect.bottom + 8)}px`;
-    }
-    if (tickerEl) {
-      const tr = tickerEl.getBoundingClientRect();
-      if (tr.height > 0 && tr.top > 100) {
-        view.style.bottom = `${Math.max(8, Math.round(window.innerHeight - tr.top + 6))}px`;
-      }
-    }
+    view.style.top = '';
+    view.style.bottom = '';
   }
 
   function activateTab(tabName) {
@@ -1550,11 +1540,25 @@
   const calcRect = () => {
     const chats = document.getElementById('chats');
     const top = document.getElementById('top');
-    const chatsRight = chats ? Math.round(chats.getBoundingClientRect().right) : 0;
-    const x = chatsRight > 40 ? chatsRight : 280;
-    const topBottom = top ? Math.round(top.getBoundingClientRect().bottom) : 0;
-    const y = topBottom > 20 ? topBottom : 44;
-    return { x, y, width: Math.max(320, window.innerWidth - x), height: Math.max(240, window.innerHeight - y) };
+    const ticker = document.getElementById('ticker');
+    const chatsRect = chats ? chats.getBoundingClientRect() : null;
+    const topRect = top ? top.getBoundingClientRect() : null;
+    const tickerRect = ticker ? ticker.getBoundingClientRect() : null;
+    const gap = 8;
+    const x = chatsRect && chatsRect.right > 40 ? Math.round(chatsRect.right + gap) : 280;
+    const y = chatsRect && chatsRect.top > 20
+      ? Math.round(chatsRect.top)
+      : topRect && topRect.bottom > 20
+        ? Math.round(topRect.bottom + gap)
+        : 52;
+    const bottom = chatsRect && chatsRect.bottom > y + 200
+      ? Math.round(chatsRect.bottom)
+      : tickerRect && tickerRect.top > y + 200
+        ? Math.round(tickerRect.top - gap)
+        : window.innerHeight - gap;
+    const width = Math.max(320, Math.round(window.innerWidth - x - gap));
+    const height = Math.max(240, Math.round(bottom - y));
+    return { x, y, width, height };
   };
   pinBtn.addEventListener('click', async () => {
     syncPinBtn(!pinned);

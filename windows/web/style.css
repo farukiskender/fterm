@@ -520,6 +520,12 @@ body::after {
 @media (max-width: 920px) {
   body { overflow: auto; }
   #app { height: auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+  #db-view, #vsc-view, #remote-view, #ext-view, #tracker-view {
+    position: fixed;
+    inset: 52px 8px 26px 8px;
+    grid-row: auto;
+    grid-column: auto;
+  }
   #top { flex-wrap: wrap; }
   #chats, #mapwrap, #right, #bottom { grid-column: 1; grid-row: auto; }
   #chats { height: 70vh; }

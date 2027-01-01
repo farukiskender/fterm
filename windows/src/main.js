@@ -5068,7 +5068,7 @@ function nudgeDashboard() {
 }
 
 function notices() {
-  if (PROBE) return null;
+  if (PROBE || !fs.existsSync(path.join(WEB, 'messages.html'))) return null;
   if (!panels.notices || panels.notices.isDestroyed()) panels.notices = panelWindow('notices');
   return panels.notices;
 }
@@ -5517,6 +5517,7 @@ const updates = (() => {
       console.error('updates:', e.message);
       downloading = false;
       progress = null;
+      error = e && e.message ? String(e.message).slice(0, 120) : 'update error';
       if (offer && !ready) {
         downloadFailures += 1;
         nextRetryAt = Date.now() + RETRY_BACKOFF[Math.min(downloadFailures - 1, RETRY_BACKOFF.length - 1)];
@@ -5528,12 +5529,22 @@ const updates = (() => {
         overdue = false;
         // The app stays: a later quit asks about env changes again.
         envSettled = false;
-        error = 'failed';
-        pushCloud();
       }
+      pushCloud();
     });
+    // Clean stale legacy updater pending files (e.g. Atalays-Terminal-Setup-*.exe) once at launch.
+    try {
+      const pendingDir = path.join(process.env.LOCALAPPDATA || '', `${require('../package.json').name}-updater`, 'pending');
+      if (pendingDir && fs.existsSync(pendingDir)) {
+        for (const f of fs.readdirSync(pendingDir)) {
+          if (/^Atalays-Terminal-Setup-/i.test(f)) {
+            try { fs.unlinkSync(path.join(pendingDir, f)); } catch {}
+          }
+        }
+      }
+    } catch {}
     const look = () => {
-      if (powerMonitor.isOnBatteryPower()) return;
+      if (global.__ftermPowerMode === 'ups') return;
       poll().catch(() => {});
     };
     setTimeout(look, 15_000);
@@ -6284,13 +6295,16 @@ app.whenReady().then(() => {
     for (const c of chats.values()) send(c.page, 'term:projects', data);
     if (dashView && !dashView.webContents.isDestroyed()) dashView.webContents.send('tracker:projectsChanged', data);
   };
-  ipcMain.handle('tracker:summary', (_e, days) => tracker.summary(days));
+  const isDashSender = (e) => !!(e && dashView && !dashView.webContents.isDestroyed() && e.sender === dashView.webContents);
+  ipcMain.handle('tracker:summary', (e, days) => (isDashSender(e) ? tracker.summary(days) : null));
   registerDbIpc({
     getWebContents: () => (dashView && !dashView.webContents.isDestroyed() ? dashView.webContents : null),
+    isDashSender,
   });
-  registerExtensionsIpc();
+  registerExtensionsIpc({ isDashSender });
   registerVscIpc({
     getDash: () => dash,
+    isDashSender,
     files,
     onOpenFile: (p, line, cwd) => showFileInEditor(p, line, null, cwd),
     onOpenTerminal: (cwd) => {
@@ -6305,11 +6319,16 @@ app.whenReady().then(() => {
     files,
     powerMonitor,
     onOpenSshTerminal: (profile, remoteCwd) => {
-      const port = Number(profile.port) || 22;
-      const keyArg = profile.authType === 'key' && profile.privateKeyPath ? ` -i "${profile.privateKeyPath}"` : '';
-      const target = `${profile.username}@${profile.host}`;
-      const cmd = remoteCwd && remoteCwd !== '/'
-        ? `ssh -p ${port}${keyArg} -t ${target} "cd '${String(remoteCwd).replace(/'/g, "'\\''")}' && exec \\$SHELL -l"`
+      const host = String(profile.host || '').trim();
+      const user = String(profile.username || '').trim();
+      if (!/^[a-zA-Z0-9._:-]+$/.test(host) || (user && !/^[a-zA-Z0-9._-]+$/.test(user))) return;
+      const port = Math.min(65535, Math.max(1, Number(profile.port) || 22));
+      const keyPath = profile.authType === 'key' && profile.privateKeyPath ? String(profile.privateKeyPath).replace(/["`$]/g, '') : '';
+      const keyArg = keyPath ? ` -i "${keyPath}"` : '';
+      const target = user ? `${user}@${host}` : host;
+      const safeDir = remoteCwd && remoteCwd !== '/' ? String(remoteCwd).replace(/['"`$]/g, '') : '';
+      const cmd = safeDir
+        ? `ssh -p ${port}${keyArg} -t ${target} "cd '${safeDir}' && exec \`$SHELL -l"`
         : `ssh -p ${port}${keyArg} ${target}`;
       openChatWindow({ cwd: os.homedir(), claudeArgs: null, title: `SSH · ${profile.name}`, runCommand: cmd });
     },
@@ -6330,10 +6349,11 @@ app.whenReady().then(() => {
       showDashboard();
       return true;
     },
-    writeToChat: (sid, tabId, text) => {
+    writeToChat: (sid, tabId, text, chatTitle) => {
       let targetId = tabId && terminals.has(tabId) ? tabId : null;
+      const liveList = engine.live();
       if (!targetId && sid) {
-        const live = engine.live().find((s) => (s.sessionId === sid || s.convId === sid) && s.tab && terminals.has(s.tab));
+        const live = liveList.find((s) => (s.sessionId === sid || s.convId === sid) && s.tab && terminals.has(s.tab));
         if (live) targetId = live.tab;
         else {
           for (const [id, c] of chats) {
@@ -6341,8 +6361,26 @@ app.whenReady().then(() => {
           }
         }
       }
+      if (!targetId && chatTitle) {
+        const want = String(chatTitle).trim().toLowerCase();
+        const live = liveList.find((s) => s.tab && terminals.has(s.tab) && String(s.title || s.name || '').trim().toLowerCase() === want);
+        if (live) targetId = live.tab;
+        else {
+          for (const [id, c] of chats) {
+            if (terminals.has(id) && String(c.liveTitle || c.title || '').trim().toLowerCase() === want) { targetId = id; break; }
+          }
+        }
+      }
+      if (!targetId) {
+        const waiting = liveList.filter((s) => s.tab && terminals.has(s.tab) && (s.status === 'waiting' || s.status === 'idle'));
+        if (waiting.length === 1) targetId = waiting[0].tab;
+      }
       if (!targetId) return false;
-      terminals.write(targetId, text);
+      const clean = String(text || '').replace(/[\r\n]+$/, '');
+      terminals.write(targetId, clean);
+      setTimeout(() => {
+        try { if (terminals.has(targetId)) terminals.write(targetId, '\r'); } catch {}
+      }, 150);
       showChat(targetId);
       return true;
     },
@@ -6353,6 +6391,7 @@ app.whenReady().then(() => {
     },
     pagesDir: path.join(__dirname, '..', 'pages'),
   });
+  const hiddenNoteWinsByFaceLock = new Set();
   faceGuard = createFaceGuard({
     ipcMain,
     settings,
@@ -6367,6 +6406,15 @@ app.whenReady().then(() => {
             try { f.win.hide(); } catch {}
           }
         }
+        for (const w of BrowserWindow.getAllWindows()) {
+          if (!w || w.isDestroyed() || w === dash || w === panels.notices || !w.isVisible()) continue;
+          let isFrame = false;
+          for (const f of frames) if (f && f.win === w) { isFrame = true; break; }
+          if (!isFrame) {
+            hiddenNoteWinsByFaceLock.add(w);
+            try { w.hide(); } catch {}
+          }
+        }
         if (dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized()) {
           try { dash.focus(); } catch {}
         }
@@ -6376,6 +6424,13 @@ app.whenReady().then(() => {
         for (const f of toRestore) {
           if (f && frames.has(f) && f.win && !f.win.isDestroyed()) {
             try { showFrame(f, f.focus); } catch {}
+          }
+        }
+        const notesToRestore = [...hiddenNoteWinsByFaceLock];
+        hiddenNoteWinsByFaceLock.clear();
+        for (const w of notesToRestore) {
+          if (w && !w.isDestroyed()) {
+            try { w.showInactive(); } catch {}
           }
         }
       }
@@ -6670,7 +6725,9 @@ app.whenReady().then(() => {
     // would lead nowhere.
   }
   // The orbit's cinematic camera waits for minutes without input; the terminals ride the orbit as cars.
+  let mainTick = 0;
   setInterval(() => {
+    mainTick += 1;
     const dashVisible = !!(dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized());
     const idleSec = powerMonitor.getSystemIdleTime();
     const pm = power.mode ? power.mode() : (power.on() ? 'ps' : 'normal');
@@ -6683,8 +6740,10 @@ app.whenReady().then(() => {
       pushWinOpen();
       pushChats();
     }
-    badge();
-    windowsChanged();
+    if (dashVisible && pm !== 'ups' || mainTick % 4 === 0) {
+      badge();
+      windowsChanged();
+    }
   }, 2000);
   // The deleted chats whose 30 days are over go from the disk: a minute after the app starts, then every hour.
   if (!PROBE) {
@@ -6802,6 +6861,7 @@ function leave() {
   settings.flushSync();
   quitting = true;
   if (tracker) tracker.stop();
+  attackDesk.stop();
   closeAllDbSessions('quit').catch(() => {});
   remoteMgr?.disposeAll?.().catch?.(() => {});
   humanAlerts?.stop?.();

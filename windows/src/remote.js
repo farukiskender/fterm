@@ -214,9 +214,20 @@ function createSftpAdapter(profile, creds) {
       sent += chunk.length;
       if (onProgress) onProgress(sent, total);
     });
-    rs.on('error', (err) => reject(err));
-    ws.on('error', (err) => reject(err));
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      controller?.signal.removeEventListener('abort', onAbort);
+      try { rs.destroy(); } catch {}
+      try { ws.destroy(); } catch {}
+      reject(err);
+    };
+    rs.on('error', fail);
+    ws.on('error', fail);
     ws.on('close', () => {
+      if (settled) return;
+      settled = true;
       controller?.signal.removeEventListener('abort', onAbort);
       if (controller?.signal.aborted) return reject(new Error('Canceled'));
       resolve();

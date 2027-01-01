@@ -175,9 +175,11 @@ async function uninstallExtension(id) {
   return { ok: true, store };
 }
 
-function registerExtensionsIpc() {
-  ipcMain.handle('ext:list', () => readStore());
-  ipcMain.handle('ext:search', async (_e, query) => {
+function registerExtensionsIpc({ isDashSender } = {}) {
+  const allow = (e) => !isDashSender || isDashSender(e);
+  ipcMain.handle('ext:list', (e) => (allow(e) ? readStore() : { installed: [], builtins: { ...DEFAULT_BUILTINS } }));
+  ipcMain.handle('ext:search', async (e, query) => {
+    if (!allow(e)) return { ok: false, error: 'Forbidden', items: [] };
     try {
       const items = await searchOpenVsx(query, 24);
       return { ok: true, items };
@@ -185,21 +187,24 @@ function registerExtensionsIpc() {
       return { ok: false, error: err.message || String(err), items: [] };
     }
   });
-  ipcMain.handle('ext:install', async (_e, item) => {
+  ipcMain.handle('ext:install', async (e, item) => {
+    if (!allow(e)) return { ok: false, error: 'Forbidden' };
     try {
       return await installExtension(item);
     } catch (err) {
       return { ok: false, error: err.message || String(err) };
     }
   });
-  ipcMain.handle('ext:uninstall', async (_e, id) => {
+  ipcMain.handle('ext:uninstall', async (e, id) => {
+    if (!allow(e)) return { ok: false, error: 'Forbidden' };
     try {
       return await uninstallExtension(id);
     } catch (err) {
       return { ok: false, error: err.message || String(err) };
     }
   });
-  ipcMain.handle('ext:toggleBuiltin', async (_e, key, enabled) => {
+  ipcMain.handle('ext:toggleBuiltin', async (e, key, enabled) => {
+    if (!allow(e)) return { ok: false, error: 'Forbidden' };
     const store = await readStore();
     if (Object.prototype.hasOwnProperty.call(DEFAULT_BUILTINS, key)) {
       store.builtins[key] = !!enabled;

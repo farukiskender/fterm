@@ -192,13 +192,14 @@ window.FaceGuard = (() => {
         stEl.classList.add('err');
         return;
       }
-      const { matched } = matchAnyOwner(found, saved, state.threshold || 0.54);
-      if (matched) {
+      const res = typeof api.verifyFace === 'function'
+        ? await api.verifyFace(found)
+        : (matchAnyOwner(found, saved, state.threshold || 0.54).matched ? { ok: true } : { ok: false });
+      if (res && res.ok) {
         stEl.textContent = 'Yüz doğrulandı.';
         absentStreak = 0;
-        await api.setLocked(false, '');
       } else {
-        stEl.textContent = 'Yüz eşleşmedi. Erişim reddedildi.';
+        stEl.textContent = (res && res.error) || 'Yüz eşleşmedi. Erişim reddedildi.';
         stEl.classList.add('err');
       }
     } catch (err) {
@@ -239,7 +240,7 @@ window.FaceGuard = (() => {
   async function runPeriodicCheck() {
     if (!state || !state.enabled || !state.faceEnabled || !state.periodicEnabled || !state.hasFace || state.locked) return;
     if (checking || enrollEl && !enrollEl.hidden) return;
-    if (document.hidden) return;
+    if (document.hidden || window.__powerSave?.mode === 'ups') return;
     checking = true;
     const video = document.createElement('video');
     video.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:320px;height:240px;opacity:0;pointer-events:none';

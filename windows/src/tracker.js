@@ -491,7 +491,15 @@ function createTracker({
   }
 
   let paused = false;
-  const pollTimer = setInterval(() => { if (!paused) tick(); }, pollMs);
+  let pollStep = 0;
+  const pollTimer = setInterval(() => {
+    if (paused) return;
+    pollStep += 1;
+    const pm = global.__ftermPowerMode || (global.__ftermPowerSave ? 'ps' : 'normal');
+    if (pm === 'ups' && pollStep % 6 !== 0) return;
+    if (pm === 'ps' && pollStep % 3 !== 0) return;
+    tick();
+  }, pollMs);
   const flushTimer = setInterval(() => { if (!paused) flush(); }, 30000);
   if (pollTimer.unref) pollTimer.unref();
   if (flushTimer.unref) flushTimer.unref();

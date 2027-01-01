@@ -256,8 +256,39 @@ function createFaceGuard({ ipcMain, settings, safeStorage, powerMonitor, getDash
     return { ok: true, state: stateOf() };
   });
 
+  ipcMain.handle('face:verifyFace', (e, candidates) => {
+    if (!isDashSender(e)) return { ok: false };
+    const cfg = loadConfig();
+    if (!cfg.faceEnabled) return { ok: false, error: 'Yüz tanıma kapalı.' };
+    const v = readVault();
+    if (!Array.isArray(v.descriptors) || !v.descriptors.length) return { ok: false, error: 'Kayıtlı yüz yok.' };
+    if (!Array.isArray(candidates) || !candidates.length) return { ok: false, error: 'Yüz algılanamadı.' };
+    const threshold = Number(cfg.threshold) || 0.54;
+    let best = Infinity;
+    for (const cand of candidates) {
+      if (!Array.isArray(cand) || cand.length !== 128) continue;
+      for (const saved of v.descriptors) {
+        if (!Array.isArray(saved) || saved.length !== 128) continue;
+        let sum = 0;
+        for (let i = 0; i < 128; i++) {
+          const d = Number(cand[i]) - Number(saved[i]);
+          sum += d * d;
+        }
+        const dist = Math.sqrt(sum);
+        if (dist < best) best = dist;
+      }
+    }
+    if (best <= threshold) {
+      setLocked(false, '');
+      return { ok: true, dist: best, state: stateOf() };
+    }
+    return { ok: false, dist: best, error: 'Yüz eşleşmedi. Erişim reddedildi.' };
+  });
+
   ipcMain.handle('face:setLocked', (e, nextLocked, reason) => {
     if (!isDashSender(e)) return { ok: false };
+    // Renderer may only lock; unlocking must go through verifyPin or verifyFace in main process.
+    if (!nextLocked && locked) return { ok: false, error: 'Doğrulama gerekli.', state: stateOf() };
     return { ok: true, state: setLocked(!!nextLocked, reason || '') };
   });
 

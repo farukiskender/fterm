@@ -769,11 +769,17 @@ function setVisibility(visible, focused, covered) {
 // system's own saver: the Mac's Low Power Mode, or `saver`, what the app calls it, Windows' Energy Saver). Not shown
 // until the app says.
 const saverName = (s) => s.saver || 'Low Power Mode';
+let upsMapCovered = false;
 function setPowerSave(s) {
   const mode = s?.mode || (s?.on ? 'ps' : 'normal');
   window.__powerSave = s;
   document.documentElement.classList.toggle('power-save', mode !== 'normal');
   document.documentElement.classList.toggle('power-ultra', mode === 'ups');
+  const wantUpsCover = mode === 'ups';
+  if (wantUpsCover !== upsMapCovered) {
+    upsMapCovered = wantUpsCover;
+    window.__setMapCovered(wantUpsCover);
+  }
   const b = $('pwr');
   b.hidden = false;
   b.dataset.mode = mode;

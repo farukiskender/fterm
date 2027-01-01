@@ -25,7 +25,7 @@ function createNotesSync({ store, attachments, cloud, redactMore }) {
     const id = typeof body.id === 'string' ? body.id : '';
     switch (type) {
       case 'syncCaps':
-        return { share: true, files: true };
+        return { share: false, files: true };
       case 'syncTicket':
         if (!allow(id)) return { error: 'refused' };
         return cloud.notesTicket(id);
