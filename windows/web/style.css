@@ -268,7 +268,39 @@ body::after {
 .card .lights:hover .l-close::after { content: "×"; }
 .card .lights:hover .l-min::after { content: "–"; }
 .card.collapsed .lights:hover .l-min::after { content: "+"; }
-.card.collapsed > :not(.ch) { display: none; }
+.card.collapsed > :not(.ch):not(.sl-ren) { display: none; }
+.card.collapsed .ch .nm { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card.collapsed .ch .kind { flex: 0 0 auto; max-width: 76px; }
+#sessions .card { touch-action: none; }
+#sessions .card.dragging { opacity: 0.38; border-color: var(--accent); cursor: grabbing; }
+#sessions .card.drop-before::after,
+#sessions .card.drop-after::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  height: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  border-radius: 1px;
+  pointer-events: none;
+  z-index: 6;
+}
+#sessions .card.drop-before::after { top: -5px; }
+#sessions .card.drop-after::after { bottom: -5px; }
+.card-drag-ghost {
+  position: fixed;
+  z-index: 2500;
+  margin: 0;
+  pointer-events: none;
+  opacity: 0.9;
+  border-color: var(--accent) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), 0 0 14px rgba(var(--accent-rgb), 0.35);
+  transition: none !important;
+  animation: none !important;
+}
+html.card-dragging, html.card-dragging * { cursor: grabbing !important; user-select: none !important; }
+html.card-dragging #sessions .card:hover { transform: none; }
 .card.ending { opacity: 0.35; pointer-events: none; transition: opacity 0.2s; }
 
 /* a question in the dashboard's style (askBox in app.js) */

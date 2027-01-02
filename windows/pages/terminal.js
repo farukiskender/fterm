@@ -195,6 +195,14 @@
   // its session in it (Claude's, Codex's, Antigravity's), or while a chat's Claude is still starting (busy before its
   // session is found: a plain shell is never busy). A plain shell gets every key as xterm.js sends it.
   let info = {};
+  const tokPopEl = document.getElementById('tok-pop');
+  const ctxBtnEl = document.getElementById('ctx');
+  const tokBtnEl = document.getElementById('tokbtn');
+  let lastTokSeq = -1;
+  let lastTokCtx = -1;
+  let tokPopTimer = 0;
+  let tokPopBusy = false;
+  let tokPopPending = false;
   const aiOn = () => info.status !== 'ended' && (!!info.chat || ['busy', 'idle', 'waiting'].includes(info.status));
   // Claude's full-screen view in front and following the mouse (the alternate screen, with mouse reports asked for): a
   // drag there selects in Claude rather than in the terminal, and the history is Claude's own (the alternate screen keeps
@@ -441,15 +449,15 @@
     return [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', key].filter(Boolean).join('+');
   };
   let lastWordDelAt = 0;
-  const MODAL_HINT_RE = /(\besc\s+(to\s+)?(close|exit|back|dismiss|cancel|return|quit|go\s+back)\b|\bpress\s+esc\b|\besc\s*[:·]\s*(close|back|exit|cancel|dismiss|quit)\b|\(\s*esc\s*\)|\benter\s+to\s+(select|confirm|save|toggle|apply)\b|\bspace\s+to\s+toggle\b|\btab\s+to\s+switch\b|[↑↓←→]\s*\/?\s*[↑↓←→]?\s+to\s+(navigate|move|switch|select))/i;
-  const MODAL_EXCLUDE_RE = /\b(esc\s+twice|double[\s-]esc|esc\s+to\s+interrupt)\b/i;
+  const MODAL_HINT_RE = /(\b(?:esc|escape)\s*(?:[:·|\-—]\s*|\s+)(?:to\s+)?(?:close|exit|back|dismiss|cancel|return|quit|go\s+back|leave)\b|\bpress\s+(?:esc|escape)\b|\bq\s*\/\s*(?:esc|escape)\b|\(\s*(?:esc|escape)\s*\)|\benter\s+(?:to\s+)?(?:select|confirm|save|toggle|apply|open)\b|\bspace\s+(?:to\s+)?toggle\b|\btab\s+(?:to\s+)?(?:switch|cycle)\b|[↑↓←→]\s*\/?\s*[↑↓←→]?\s+(?:to\s+)?(?:navigate|move|switch|select|scroll)\b)/i;
+  const MODAL_EXCLUDE_RE = /\b((?:esc|escape)\s+twice|double[\s-](?:esc|escape)|(?:esc|escape)\s+to\s+interrupt)\b/i;
   const hasTuiModal = () => {
     try {
       const b = term.buffer.active;
       const top = b.baseY;
       const bottom = b.baseY + term.rows - 1;
       const lines = [];
-      for (let y = bottom; y >= top && lines.length < 18; y--) {
+      for (let y = bottom; y >= top && lines.length < 28; y--) {
         const l = b.getLine(y);
         const s = l ? l.translateToString(true).trim() : '';
         if (s) lines.push(s);
@@ -464,12 +472,21 @@
     }
   };
   const triggerSmartEsc = () => {
+    if (tokPopEl && !tokPopEl.hidden) {
+      closeTokPop(true);
+      return;
+    }
     if (!findEl.hidden) {
       closeFind();
       return;
     }
     if (keys.escClose || (info && info.status === 'ended')) {
       atl.send('term:escClose');
+      return;
+    }
+    // Check explicit TUI modal hints (e.g. /usage, /settings, /model, picker) before busy guard.
+    if (hasTuiModal()) {
+      term.input('\x1b', true);
       return;
     }
     // Never forward Esc to the PTY while an AI session is actively generating/busy (would interrupt the turn).
@@ -479,11 +496,6 @@
     }
     // Plain shell full-screen alternate-buffer TUI (vim/less/htop): forward Esc to the TUI.
     if (!aiOn() && term.buffer.active.type === 'alternate') {
-      term.input('\x1b', true);
-      return;
-    }
-    // Interactive TUI modal/menu open (e.g. /usage, /settings, /model, /config, picker): dismiss modal first.
-    if (hasTuiModal()) {
       term.input('\x1b', true);
       return;
     }
@@ -559,6 +571,7 @@
   });
   window.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.repeat || e.isComposing || e.key !== 'Escape' || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+    if (tokPopEl && !tokPopEl.hidden) { e.preventDefault(); e.stopPropagation(); closeTokPop(true); return; }
     if (!findEl.hidden) { e.preventDefault(); closeFind(); return; }
     const envEl = document.getElementById('env');
     if (envEl && !envEl.hidden) return;
@@ -866,9 +879,11 @@
     star.classList.toggle('on', !!i.fav);
     star.title = i.fav ? "Starred. Click to take it out of the chats list's favourites." : "Star this chat in the chats list's favourites.";
     const st = i.stats;
-    const ctxEl = document.getElementById('ctx');
+    const ctxEl = ctxBtnEl || document.getElementById('ctx');
     const countsEl = document.getElementById('counts');
     ctxEl.hidden = countsEl.hidden = !st;
+    if (tokBtnEl) tokBtnEl.hidden = !st && !i.chat;
+    if (!st && !i.chat) closeTokPop(false);
     if (st) {
       ctxEl.querySelector('.bar span').style.width = `${st.ctxMax > 0 ? Math.min(1, st.ctx / st.ctxMax) * 100 : 0}%`;
       ctxEl.querySelector('.n').textContent = fmtTok(st.ctx) + (st.ctxMax > 0 ? ` / ${fmtTok(st.ctxMax)}` : '');
@@ -879,6 +894,11 @@
       if (countsEl.__h !== countsHtml) {
         countsEl.__h = countsHtml;
         countsEl.innerHTML = countsHtml;
+      }
+      if (tokPopEl && !tokPopEl.hidden && (st.tokSeq !== lastTokSeq || st.ctx !== lastTokCtx)) {
+        lastTokSeq = st.tokSeq;
+        lastTokCtx = st.ctx;
+        scheduleTokPopRefresh();
       }
     }
     // The tool call the AI is on ("▸ Bash"), what it's doing and for how long, in its kind's colour. Streamer mode keeps
@@ -1216,7 +1236,7 @@
   const tellDrag = (m) => atl.send('term:drag', { kind: 'pane', ...m });
   hudEl.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || pd || renaming || !inSplit) return;
-    if (e.target.closest('button, input, select')) return;
+    if (e.target.closest('button, input, select, #ctx')) return;
     pd = { x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, started: false, cancelled: false, finished: false, seq: 0, raf: 0 };
     tellDrag({ phase: 'arm', seq: 0 });
   });
@@ -1330,6 +1350,145 @@
       ecOk.focus();
     });
   }
+  // ---------- per-chat token usage popover ----------
+  const escTp = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const fmtMoney = (v) => (typeof v === 'number' && Number.isFinite(v) ? (v < 0.01 && v > 0 ? `$${v.toFixed(4)}` : `$${v.toFixed(2)}`) : '—');
+  const sumTok = (b) => (b ? (Number(b.in) || 0) + (Number(b.out) || 0) + (Number(b.cr) || 0) + (Number(b.cw) || 0) : 0);
+  const tokTip = (b) => {
+    const parts = [`in ${fmtTok((b && b.in) || 0)}`, `out ${fmtTok((b && b.out) || 0)}`];
+    if (b && b.cr > 0) parts.push(`cache read ${fmtTok(b.cr)}`);
+    if (b && b.cw > 0) parts.push(`cache write ${fmtTok(b.cw)}`);
+    return parts.join(' · ');
+  };
+
+  const positionTokPop = () => {
+    if (!tokPopEl || tokPopEl.hidden) return;
+    const anchor = (ctxBtnEl && !ctxBtnEl.hidden && ctxBtnEl.offsetWidth > 0) ? ctxBtnEl : tokBtnEl;
+    if (!anchor || anchor.hidden) return;
+    const r = anchor.getBoundingClientRect();
+    const w = tokPopEl.offsetWidth || 292;
+    const left = Math.max(8, Math.min(Math.round(r.left), window.innerWidth - w - 8));
+    tokPopEl.style.top = `${Math.round(r.bottom + 6)}px`;
+    tokPopEl.style.left = `${left}px`;
+  };
+
+  const renderTokPop = (data) => {
+    if (!tokPopEl) return;
+    if (!data || !data.ok) {
+      tokPopEl.innerHTML = `<div class="tp-head"><b>Token Usage</b></div><div class="tp-empty">No replies in this chat yet.</div>`;
+      positionTokPop();
+      return;
+    }
+    const ctx = data.ctx || { used: 0, max: 0, pct: null };
+    const pct = ctx.pct != null ? ctx.pct : (ctx.max > 0 ? Math.min(100, (ctx.used / ctx.max) * 100) : 0);
+    const cls = pct >= 85 ? 'err' : pct >= 70 ? 'warn' : '';
+    const modTxt = [data.model || data.tool || '', data.effort || ''].filter(Boolean).join(' · ');
+    const tot = data.total || {};
+    const d24 = data.last24h || {};
+    const lt = data.lastTurn || {};
+    const hasCache = (tot.cr || 0) > 0 || (tot.cw || 0) > 0;
+    const extras = [];
+    if ((tot.thinking || 0) > 0) extras.push(`Thinking: ${fmtTok(tot.thinking)}`);
+    if ((data.subagentCalls || 0) > 0) extras.push(`Subagents: +${data.subagentCalls} calls`);
+    tokPopEl.innerHTML =
+      `<div class="tp-head"><b>Token Usage</b><span class="tp-model">${escTp(modTxt)}</span></div>` +
+      `<div class="tp-ctx">` +
+        `<div class="tp-ctx-row"><span>Context</span><span>${fmtTok(ctx.used || 0)}${ctx.max > 0 ? ` / ${fmtTok(ctx.max)}` : ''} <span class="tp-pct ${cls}">${ctx.max > 0 ? `${Math.round(pct)}%` : ''}</span></span></div>` +
+        `<div class="tp-bar"><span class="${cls}" style="width:${Math.max(0, Math.min(100, pct))}%"></span></div>` +
+      `</div>` +
+      ((tot.calls || 0) > 0
+        ? `<div class="tp-grid">` +
+            `<div class="tp-stat"><span>Input</span><b>${fmtTok(tot.in || 0)}</b></div>` +
+            `<div class="tp-stat"><span>Output</span><b>${fmtTok(tot.out || 0)}</b></div>` +
+            (hasCache
+              ? `<div class="tp-stat"><span>Cache Read</span><b>${fmtTok(tot.cr || 0)}</b></div>` +
+                `<div class="tp-stat"><span>Cache Write</span><b>${(tot.cw || 0) > 0 ? fmtTok(tot.cw) : '—'}</b></div>`
+              : '') +
+            (extras.length ? `<div class="tp-note">${escTp(extras.join(' · '))}</div>` : '') +
+          `</div>` +
+          `<div class="tp-rows">` +
+            `<div class="tp-row"><span class="tp-lbl">Last 24h<small>${d24.calls || 0} calls</small></span><span class="tp-val" title="${escTp(tokTip(d24))}"><b>${fmtTok(sumTok(d24))}</b><em class="${d24.priced ? '' : 'dim'}">${d24.priced ? fmtMoney(d24.cost) : '—'}</em></span></div>` +
+            `<div class="tp-row"><span class="tp-lbl">Last turn<small>${lt.calls || 0} ${lt.calls === 1 ? 'call' : 'calls'}</small></span><span class="tp-val" title="${escTp(tokTip(lt))}"><b>${fmtTok(sumTok(lt))}</b><em class="${lt.priced ? '' : 'dim'}">${lt.priced ? fmtMoney(lt.cost) : '—'}</em></span></div>` +
+          `</div>` +
+          `<div class="tp-foot"><span>Session cost ${tot.priced ? '(API-eq)' : '(no list price)'}</span><b class="${tot.priced ? '' : 'dim'}">${tot.priced ? fmtMoney(tot.cost) : '—'}</b></div>`
+        : `<div class="tp-empty">No replies in this chat yet.</div>`);
+    positionTokPop();
+  };
+
+  const refreshTokPop = async () => {
+    if (!tokPopEl || tokPopEl.hidden) return;
+    if (tokPopBusy) {
+      tokPopPending = true;
+      return;
+    }
+    tokPopBusy = true;
+    tokPopPending = false;
+    try {
+      const res = await atl.ask('term:tokenStats');
+      if (!tokPopEl.hidden) renderTokPop(res);
+    } catch {
+      if (!tokPopEl.hidden) tokPopEl.innerHTML = `<div class="tp-head"><b>Token Usage</b></div><div class="tp-empty">Could not read token stats.</div>`;
+    } finally {
+      tokPopBusy = false;
+      if (tokPopPending && tokPopEl && !tokPopEl.hidden) {
+        tokPopPending = false;
+        refreshTokPop();
+      }
+    }
+  };
+
+  const scheduleTokPopRefresh = () => {
+    clearTimeout(tokPopTimer);
+    tokPopTimer = setTimeout(() => { refreshTokPop(); }, 450);
+  };
+
+  const closeTokPop = (refocus = false) => {
+    if (!tokPopEl || tokPopEl.hidden) return;
+    clearTimeout(tokPopTimer);
+    tokPopPending = false;
+    tokPopEl.hidden = true;
+    ctxBtnEl?.classList.remove('open');
+    ctxBtnEl?.setAttribute('aria-expanded', 'false');
+    tokBtnEl?.classList.remove('on');
+    tokBtnEl?.setAttribute('aria-expanded', 'false');
+    if (refocus) term.focus();
+  };
+
+  const openTokPop = () => {
+    if (!tokPopEl) return;
+    if (info && info.stats) {
+      lastTokSeq = info.stats.tokSeq;
+      lastTokCtx = info.stats.ctx;
+    }
+    tokPopEl.hidden = false;
+    ctxBtnEl?.classList.add('open');
+    ctxBtnEl?.setAttribute('aria-expanded', 'true');
+    tokBtnEl?.classList.add('on');
+    tokBtnEl?.setAttribute('aria-expanded', 'true');
+    if (!tokPopEl.innerHTML) tokPopEl.innerHTML = `<div class="tp-head"><b>Token Usage</b></div><div class="tp-empty">Calculating…</div>`;
+    positionTokPop();
+    refreshTokPop();
+  };
+
+  const toggleTokPop = (e) => {
+    if (e) { e.preventDefault(); e.stopPropagation(); }
+    if (!tokPopEl) return;
+    if (tokPopEl.hidden) openTokPop();
+    else closeTokPop(true);
+  };
+
+  ctxBtnEl?.addEventListener('click', toggleTokPop);
+  ctxBtnEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') toggleTokPop(e);
+  });
+  tokBtnEl?.addEventListener('click', toggleTokPop);
+  window.addEventListener('resize', () => { if (tokPopEl && !tokPopEl.hidden) positionTokPop(); });
+  document.addEventListener('pointerdown', (e) => {
+    if (!tokPopEl || tokPopEl.hidden) return;
+    if (tokPopEl.contains(e.target) || ctxBtnEl?.contains(e.target) || tokBtnEl?.contains(e.target)) return;
+    closeTokPop(false);
+  }, true);
+
   term.focus();
   atl.send('term:ready', size());
 })();

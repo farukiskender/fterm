@@ -16,6 +16,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { execFile, spawn } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
+const { StringDecoder } = require('node:string_decoder');
 const { createLedger, agg: ledgerAgg, addCall: ledgerAdd } = require('./ledger');
 const { createCodexHooks, codexSession } = require('./codexhooks');
 const { createCursorHooks } = require('./cursorhooks');
@@ -1674,6 +1675,7 @@ class Track {
   constructor() {
     this.tokIn = 0; this.tokOut = 0; this.tokCr = 0; this.tokCw = 0;
     this.cost = 0; this.tools = 0; this.errors = 0; this.web = 0; this.prompts = 0;
+    this.tokSeq = 0;
     this.byCat = {};
     this.spark = new Map();
     // Tool calls waiting for their result, by tool_use id, oldest first: { n, c, l, t }.
@@ -1888,6 +1890,7 @@ class RadarEngine {
     this.agents = new Map();
     this.cursors = new Map();
     this.seenMsg = new Set();
+    this.seenMsgOut = new Map();
     // Session of every record uuid seen. A forked session starts its transcript with a copy of the parent's history;
     // counting it again duplicated research items and flagged the parent's files as collisions. A session repeating
     // another one's records continues that chat.
@@ -2049,7 +2052,7 @@ class RadarEngine {
         // still the transcript's last record until the next reply, and it is not the new account's).
         account: S.account || '', limitHit: S.limitHitAt > 0 && S.limitHitAt >= S.procStartedAt && now - S.limitHitAt < 6 * 3_600_000,
         // Its context and today's counts, for the strip of the window it runs in (terminal.js).
-        ctx: S.ctx, ctxMax: S.ctxMax, tools: S.tools, web: S.web, errors: S.errors,
+        ctx: S.ctx, ctxMax: S.ctxMax, tools: S.tools, web: S.web, errors: S.errors, tokSeq: S.tokSeq || 0,
         model: shortModel(S.model), effort: S.effort || '', cost: S.cost, spark: spark30(S.spark, now),
         agentsRunning: mine.filter((A) => this.agentLife(A, now).running).length,
         ...actionOf(call && now - call.t < 3 * 3_600_000 ? call : null),
@@ -2064,7 +2067,7 @@ class RadarEngine {
         sessionId: O.id, convId: otherConv(O), pid: O.pid, cwd: O.cwd, status, waitingFor: waiting, name: O.tool, title: this.named(O.id, otherConv(O), O.title || O.prompt || baseName(O.cwd)),
         lastReply: O.lastSay || O.lastReply || O.say || '',
         host: O.hostTab != null ? 'app' : 'term', tab: typeof O.hostTab === 'string' ? O.hostTab : null, ai: true,
-        statusSince: O.statusSince || 0, ctx: O.ctx, ctxMax: O.ctxMax, tools: O.tools, web: O.web, errors: O.errors,
+        statusSince: O.statusSince || 0, ctx: O.ctx, ctxMax: O.ctxMax, tools: O.tools, web: O.web, errors: O.errors, tokSeq: O.tokSeq || 0,
         // What its records give (Codex's log, Antigravity's databases): its model (the tool's name until they tell), its
         // effort, its subagents, and what it runs (a shell of its own, else the call its records have it on).
         model: O.model || O.tool, effort: O.effort || '', cost: 0, spark: spark30(O.spark, now),
@@ -2091,6 +2094,405 @@ class RadarEngine {
     const saved = this.history.get(String(sessionId || ''));
     return saved && saved.tool ? saved.tool : 'claude';
   }
+  async sessionTokenStats(q = {}) {
+    const toolRaw = String(q.tool || '').trim();
+    const tl = toolRaw.toLowerCase();
+    const isClaude = tl === 'claude' || tl === 'claude code' || (!toolRaw && q.sessionId && SID.test(String(q.sessionId)));
+    const isAgy = tl === 'antigravity' || tl === 'agy';
+    const isCodex = tl === 'codex';
+    const isCursor = tl === 'cursor';
+
+    const cache = (this.tokStatsCache ||= new Map());
+    const now = Date.now();
+    const cut24 = now - 86_400_000;
+    const cut48 = now - 2 * 86_400_000;
+
+    let liveS = null;
+    let liveO = null;
+    if (isClaude && q.sessionId) liveS = this.sessions.get(q.sessionId) || null;
+    if (q.otherId) liveO = this.others.get(q.otherId) || null;
+    if (!liveO && q.convId) {
+      for (const O of this.others.values()) {
+        if (otherConv(O) === q.convId) { liveO = O; break; }
+      }
+    }
+
+    const files = [];
+    const mainId = q.convId || q.sessionId || '';
+    if (isClaude && q.sessionId && SID.test(String(q.sessionId))) {
+      const fp = this.transcriptPath(q.sessionId);
+      if (fp) {
+        files.push({ fp, sub: false, kind: 'claude' });
+        const subDir = path.join(path.dirname(fp), String(q.sessionId));
+        try {
+          const walkSub = (dir, depth) => {
+            if (depth > 3) return;
+            for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+              const p = path.join(dir, ent.name);
+              if (ent.isDirectory()) walkSub(p, depth + 1);
+              else if (ent.isFile() && ent.name.endsWith('.jsonl')) files.push({ fp: p, sub: true, kind: 'claude' });
+            }
+          };
+          if (fs.existsSync(subDir)) walkSub(subDir, 0);
+        } catch {}
+      }
+    } else if (isAgy && (mainId || (liveO && liveO.log))) {
+      const agyRoot = path.join(HOME, '.gemini', 'antigravity-cli');
+      const fp = (liveO && liveO.log) || (mainId ? path.join(agyRoot, 'brain', mainId, '.system_generated', 'logs', 'transcript.jsonl') : null);
+      if (fp && fs.existsSync(fp)) files.push({ fp, sub: false, kind: 'agy' });
+      if (mainId) {
+        const db = agyOpen(path.join(agyRoot, 'conversation_summaries.db'));
+        if (db) {
+          try {
+            const kids = db.prepare('SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = ?').all(mainId);
+            for (const k of kids) {
+              const kfp = path.join(agyRoot, 'brain', k.conversation_id, '.system_generated', 'logs', 'transcript.jsonl');
+              if (fs.existsSync(kfp)) files.push({ fp: kfp, sub: true, kind: 'agy' });
+            }
+          } catch {} finally {
+            agyClose(db);
+          }
+        }
+      }
+    } else if (isCodex && (mainId || (liveO && liveO.log))) {
+      const fp = (liveO && liveO.log) || (mainId && this.history.get(mainId) && this.history.get(mainId).path) || null;
+      if (fp && fs.existsSync(fp)) files.push({ fp, sub: false, kind: 'codex' });
+    } else if (isCursor && (mainId || (liveO && liveO.log))) {
+      const fp = (liveO && liveO.log) || (mainId && this.cursorHooks ? this.cursorHooks.log(mainId) : null);
+      if (fp && fs.existsSync(fp)) files.push({ fp, sub: false, kind: 'cursor' });
+      if (liveO && liveO.cursorSubFiles instanceof Map) {
+        for (const sfp of liveO.cursorSubFiles.keys()) {
+          if (sfp && fs.existsSync(sfp)) files.push({ fp: sfp, sub: true, kind: 'cursor' });
+        }
+      }
+    }
+
+    if (!files.length && !liveS && !liveO) return { ok: false, reason: 'no_session' };
+
+    const zeroBucket = () => ({ in: 0, out: 0, cr: 0, cw: 0, thinking: 0, calls: 0, cost: 0, pricedAny: false });
+    const addTo = (b, ev, sign = 1) => {
+      b.in += sign * ev.i;
+      b.out += sign * ev.o;
+      b.cr += sign * ev.r;
+      b.cw += sign * ev.w;
+      b.thinking += sign * (ev.t || 0);
+      b.calls += sign;
+      if (ev.priced && Number.isFinite(ev.cost)) {
+        b.cost += sign * ev.cost;
+        if (sign > 0) b.pricedAny = true;
+      }
+    };
+
+    const parseFile = async (fp, kind) => {
+      const st = await fsp.stat(fp).catch(() => null);
+      if (!st || !st.isFile()) return null;
+      let ent = cache.get(fp);
+      if (!ent || ent.ino !== st.ino || st.size < ent.off || ent.kind !== kind) {
+        ent = {
+          ino: st.ino,
+          kind,
+          off: 0,
+          rest: '',
+          decoder: new StringDecoder('utf8'),
+          total: zeroBucket(),
+          byId: new Map(),
+          recent: [],
+          curTurn: zeroBucket(),
+          curTurnSeq: 0,
+          prevTurn: null,
+          lastCall: null,
+          sawBoundary: false,
+          curModel: '',
+          curEffort: '',
+          lastCodexSig: '',
+          codexSource: null,
+          ts: 0,
+        };
+      } else {
+        cache.delete(fp);
+      }
+      cache.set(fp, ent);
+      while (cache.size > 32) {
+        const oldest = cache.keys().next().value;
+        cache.delete(oldest);
+      }
+
+      const recordUsage = (id, ev) => {
+        const prev = ent.byId.get(id);
+        if (prev) {
+          addTo(ent.total, prev, -1);
+          const merged = {
+            i: Math.max(prev.i, ev.i),
+            o: Math.max(prev.o, ev.o),
+            r: Math.max(prev.r, ev.r),
+            w: Math.max(prev.w, ev.w),
+            t: Math.max(prev.t || 0, ev.t || 0),
+            cost: ev.priced ? Math.max(prev.cost || 0, ev.cost || 0) : (prev.cost || 0),
+            priced: prev.priced || ev.priced,
+            ts: ev.ts || prev.ts || 0,
+            turnId: prev.turnId,
+          };
+          ent.byId.set(id, merged);
+          addTo(ent.total, merged, 1);
+          if (merged.turnId === ent.curTurnSeq) {
+            addTo(ent.curTurn, prev, -1);
+            addTo(ent.curTurn, merged, 1);
+          }
+          ent.lastCall = merged;
+          const ri = ent.recent.findIndex((x) => x.id === id);
+          if (ri >= 0) ent.recent[ri] = { id, ...merged };
+          else if (merged.ts >= cut48) ent.recent.push({ id, ...merged });
+        } else {
+          const item = { ...ev, turnId: ent.curTurnSeq || 0 };
+          ent.byId.set(id, item);
+          addTo(ent.total, item, 1);
+          addTo(ent.curTurn, item, 1);
+          ent.lastCall = item;
+          if (item.ts >= cut48) ent.recent.push({ id, ...item });
+        }
+        if (ev.ts > ent.ts) ent.ts = ev.ts;
+      };
+
+      const startTurn = () => {
+        if (ent.curTurn.calls > 0) ent.prevTurn = ent.curTurn;
+        ent.curTurnSeq = (ent.curTurnSeq || 0) + 1;
+        ent.curTurn = zeroBucket();
+        ent.sawBoundary = true;
+      };
+
+      const handleLine = (line) => {
+        if (!line) return;
+        const clean = kind === 'claude' && line.length > 8192 ? withoutImages(Buffer.from(line, 'utf8')).toString('utf8') : line;
+        if (kind === 'claude') {
+          const isAsst = clean.includes('"type":"assistant"') || clean.includes('"type": "assistant"');
+          const isUser = clean.includes('"type":"user"') || clean.includes('"type": "user"');
+          if (!isAsst && !isUser) return;
+          if (isAsst && !clean.includes('"usage"')) return;
+          let rec;
+          try { rec = JSON.parse(clean); } catch { return; }
+          if (!rec || typeof rec !== 'object') return;
+          if (rec.type === 'user') {
+            const c = rec.message && rec.message.content;
+            const isToolRes = Array.isArray(c) && c.some((x) => x && x.type === 'tool_result');
+            if (!rec.isMeta && !isToolRes) startTurn();
+            return;
+          }
+          if (rec.type === 'assistant' && rec.message && isObj(rec.message.usage)) {
+            const m = rec.message;
+            if (rec.isApiErrorMessage === true || m.model === '<synthetic>') return;
+            const u = m.usage;
+            const model = str(m.model) || ent.curModel || '';
+            if (model) ent.curModel = model;
+            if (typeof rec.effort === 'string') ent.curEffort = rec.effort;
+            const id = str(m.id) || `row:${ent.byId.size}`;
+            const p = priceFor(model);
+            recordUsage(id, {
+              i: int(u.input_tokens),
+              o: int(u.output_tokens),
+              r: int(u.cache_read_input_tokens),
+              w: int(u.cache_creation_input_tokens),
+              t: int(u.output_tokens_details && u.output_tokens_details.thinking_tokens),
+              cost: p ? costOf(model, u) : 0,
+              priced: p !== null,
+              ts: parseISO(rec.timestamp) || 0,
+            });
+          }
+        } else if (kind === 'agy') {
+          if (!clean.includes('PLANNER_RESPONSE') && !clean.includes('USER_INPUT')) return;
+          let rec;
+          try { rec = JSON.parse(clean); } catch { return; }
+          if (!rec) return;
+          if (rec.type === 'USER_INPUT') { startTurn(); return; }
+          if (rec.type === 'PLANNER_RESPONSE') {
+            const i = int(rec.input_tokens);
+            const o = int(rec.output_tokens);
+            const r = int(rec.cache_read_tokens);
+            if (!(i + o + r > 0)) return;
+            const model = str(rec.model) || ent.curModel || '';
+            if (model) ent.curModel = model;
+            const p = model ? priceFor(model) : null;
+            const id = `${rec.step_index ?? ent.byId.size}`;
+            recordUsage(id, {
+              i, o, r, w: 0, t: 0,
+              cost: p ? costOf(model, { input_tokens: i, output_tokens: o, cache_read_input_tokens: r }) : 0,
+              priced: p !== null,
+              ts: parseISO(rec.created_at || rec.timestamp) || 0,
+            });
+          }
+        } else if (kind === 'codex') {
+          if (!clean.includes('token_usage_record') && !clean.includes('token_count') && !clean.includes('turn_context') && !clean.includes('task_started') && !clean.includes('user_message') && !clean.includes('UserMessage')) return;
+          let rec;
+          try { rec = JSON.parse(clean); } catch { return; }
+          const pl = rec && rec.payload;
+          if (!pl) return;
+          if (rec.type === 'turn_context' && typeof pl.model === 'string') { ent.curModel = pl.model; return; }
+          if (rec.type === 'event_msg' && (pl.type === 'task_started' || pl.type === 'user_message' || (pl.type === 'item_completed' && pl.item && pl.item.type === 'UserMessage'))) { startTurn(); return; }
+          if (rec.type === 'token_usage_record' && pl.usage) {
+            if (ent.codexSource && ent.codexSource !== 'usage_record') return;
+            ent.codexSource = 'usage_record';
+            const u = pl.usage;
+            const r = int(u.cached_input_tokens);
+            const i = Math.max(0, int(u.input_tokens) - r);
+            const o = int(u.output_tokens);
+            const w = int(u.cache_write_input_tokens);
+            const t = int(u.reasoning_output_tokens);
+            const id = str(pl.response_id) || `tu:${ent.byId.size}`;
+            recordUsage(id, { i, o, r, w, t, cost: 0, priced: false, ts: parseISO(rec.timestamp) || 0 });
+            return;
+          }
+          if (rec.type === 'event_msg' && pl.type === 'token_count' && pl.info && pl.info.last_token_usage) {
+            if (ent.codexSource && ent.codexSource !== 'token_count') return;
+            ent.codexSource = 'token_count';
+            const tu = pl.info.total_token_usage || {};
+            const sig = `${tu.input_tokens || 0}:${tu.output_tokens || 0}:${tu.cached_input_tokens || 0}`;
+            if (sig === ent.lastCodexSig) return;
+            ent.lastCodexSig = sig;
+            const u = pl.info.last_token_usage;
+            const r = int(u.cached_input_tokens);
+            const i = Math.max(0, int(u.input_tokens) - r);
+            const o = int(u.output_tokens);
+            const w = int(u.cache_write_input_tokens);
+            const t = int(u.reasoning_output_tokens);
+            if (!(i + o + r + w > 0)) return;
+            recordUsage(`tc:${sig}`, { i, o, r, w, t, cost: 0, priced: false, ts: parseISO(rec.timestamp) || 0 });
+          }
+        } else if (kind === 'cursor') {
+          if (!clean.includes('"stop"') && !clean.includes('beforeSubmitPrompt')) return;
+          let rec;
+          try { rec = JSON.parse(clean); } catch { return; }
+          if (!rec) return;
+          if (rec.e === 'beforeSubmitPrompt') { startTurn(); return; }
+          const p = isObj(rec.p) ? rec.p : null;
+          if (rec.e === 'stop' && p && (p.input_tokens || p.output_tokens)) {
+            if (typeof p.model === 'string' && p.model && p.model !== 'unknown') {
+              ent.curModel = p.model === 'default' ? 'auto' : p.model;
+            }
+            const r = int(p.cache_read_tokens);
+            const w = int(p.cache_write_tokens);
+            const i = Math.max(0, int(p.input_tokens) - r - w);
+            const o = int(p.output_tokens);
+            const id = str(p.generation_id) || `cur:${ent.byId.size}`;
+            const ts = typeof rec.t === 'number' && rec.t > 0 ? rec.t : (parseISO(rec.ts || rec.timestamp) || 0);
+            recordUsage(id, { i, o, r, w, t: 0, cost: 0, priced: false, ts });
+          }
+        }
+      };
+
+      if (st.size > ent.off) {
+        const fh = await fsp.open(fp, 'r').catch(() => null);
+        if (fh) {
+          try {
+            const CHUNK = 4 << 20;
+            const buf = Buffer.alloc(Math.min(CHUNK, st.size - ent.off));
+            let pos = ent.off;
+            const decoder = ent.decoder || (ent.decoder = new StringDecoder('utf8'));
+            while (pos < st.size) {
+              const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, st.size - pos), pos);
+              if (bytesRead <= 0) break;
+              pos += bytesRead;
+              const strChunk = ent.rest + decoder.write(buf.subarray(0, bytesRead));
+              const lines = strChunk.split('\n');
+              ent.rest = lines.pop() || '';
+              for (const l of lines) handleLine(l);
+              ent.off = pos;
+              if (pos < st.size) await new Promise((r) => setImmediate(r));
+            }
+          } catch {
+            cache.delete(fp);
+            return null;
+          } finally {
+            await fh.close().catch(() => {});
+          }
+        }
+      }
+      if (ent.recent.length > 400) ent.recent = ent.recent.filter((x) => x.ts >= cut48);
+      return ent;
+    };
+
+    const total = zeroBucket();
+    const last24h = zeroBucket();
+    let lastTurn = zeroBucket();
+    let lastTurnTs = 0;
+    let subagentCalls = 0;
+    let mainEnt = null;
+    let model = (liveS && shortModel(liveS.model)) || (liveO && liveO.model) || '';
+    let effort = (liveS && liveS.effort) || (liveO && liveO.effort) || '';
+
+    for (const f of files) {
+      const ent = await parseFile(f.fp, f.kind);
+      if (!ent) continue;
+      if (!f.sub) {
+        mainEnt = ent;
+        if (!model && ent.curModel) model = isClaude ? shortModel(ent.curModel) : ent.curModel;
+        if (!effort && ent.curEffort) effort = ent.curEffort;
+        if (ent.curTurn && ent.curTurn.calls > 0) {
+          lastTurn = { ...ent.curTurn };
+          lastTurnTs = (ent.lastCall && ent.lastCall.ts) || ent.ts || 0;
+        } else if (ent.prevTurn && ent.prevTurn.calls > 0) {
+          lastTurn = { ...ent.prevTurn };
+          lastTurnTs = (ent.lastCall && ent.lastCall.ts) || ent.ts || 0;
+        } else if (ent.lastCall) {
+          lastTurn = {
+            in: ent.lastCall.i, out: ent.lastCall.o, cr: ent.lastCall.r, cw: ent.lastCall.w,
+            thinking: ent.lastCall.t || 0, calls: 1, cost: ent.lastCall.cost || 0, pricedAny: !!ent.lastCall.priced,
+          };
+          lastTurnTs = ent.lastCall.ts || ent.ts || 0;
+        }
+      } else {
+        subagentCalls += ent.total.calls;
+      }
+      total.in += ent.total.in;
+      total.out += ent.total.out;
+      total.cr += ent.total.cr;
+      total.cw += ent.total.cw;
+      total.thinking += ent.total.thinking;
+      total.calls += ent.total.calls;
+      total.cost += ent.total.cost;
+      if (ent.total.pricedAny) total.pricedAny = true;
+      for (const ev of ent.recent) {
+        if (ev.ts >= cut24) addTo(last24h, ev, 1);
+      }
+    }
+
+    let ctxUsed = (liveS && liveS.ctx) || (liveO && liveO.ctx) || 0;
+    let ctxMax = (liveS && liveS.ctxMax) || (liveO && liveO.ctxMax) || 0;
+    if (!ctxUsed && mainEnt && mainEnt.lastCall) {
+      ctxUsed = (mainEnt.lastCall.i || 0) + (mainEnt.lastCall.r || 0) + (mainEnt.lastCall.w || 0);
+    }
+    if (!ctxMax && mainEnt && mainEnt.curModel) {
+      const cwd = q.cwd || (liveS && liveS.cwd) || (liveO && liveO.cwd) || '';
+      ctxMax = contextLimit(mainEnt.curModel, cwd, this.userSettings) || 0;
+    }
+    const pack = (b) => ({
+      in: b.in,
+      out: b.out,
+      cr: b.cr,
+      cw: b.cw,
+      thinking: b.thinking,
+      calls: b.calls,
+      cost: b.pricedAny ? Number(b.cost.toFixed(6)) : null,
+      priced: !!b.pricedAny,
+    });
+
+    return {
+      ok: true,
+      tool: isClaude ? 'Claude Code' : isAgy ? 'Antigravity' : isCodex ? 'Codex' : isCursor ? 'Cursor' : (toolRaw || 'AI'),
+      model,
+      effort,
+      resumed: !!(q.sessionId || q.convId),
+      ctx: {
+        used: ctxUsed,
+        max: ctxMax,
+        pct: ctxMax > 0 ? Math.min(100, Number(((ctxUsed / ctxMax) * 100).toFixed(1))) : null,
+      },
+      total: { ...pack(total), costKind: total.pricedAny ? 'api-eq' : null },
+      last24h: pack(last24h),
+      lastTurn: { ...pack(lastTurn), ts: lastTurnTs },
+      subagentCalls,
+      updatedAt: now,
+    };
+  }
+
   async transcriptItems(sessionId, limit = 140) {
     if (!SID.test(String(sessionId || ''))) return [];
     const n = Number.isInteger(limit) && limit > 0 ? limit : 140;
@@ -2942,6 +3344,7 @@ class RadarEngine {
     this.G = freshGlobals();
     this.scheduleLedger();
     this.seenMsg.clear();
+    this.seenMsgOut.clear();
     this.recOwner.clear();
     for (const S of this.sessions.values()) S.resetCounters();
     for (const A of this.agents.values()) A.resetCounters();
@@ -3153,39 +3556,59 @@ class RadarEngine {
 
     const u = m.usage;
     const mid = str(m.id);
-    if (isObj(u) && mid !== undefined && !this.seenMsg.has(mid)) {
-      this.seenMsg.add(mid);
-      const i = int(u.input_tokens), o = int(u.output_tokens);
-      const r = int(u.cache_read_input_tokens), w = int(u.cache_creation_input_tokens);
-      if (!A) {
-        S.ctx = i + r + w;
-        S.ctxMax = contextLimit(model, S.cwd, this.userSettings);
-      }
-      if (today) {
-        const G = this.G;
-        const c = costOf(model, u);
-        S.addTok(i, o, r, w);
-        S.cost += c;
-        if (A) {
-          A.addTok(i, o, r, w);
-          A.cost += c;
+    if (isObj(u) && mid !== undefined) {
+      const o = int(u.output_tokens);
+      if (!this.seenMsg.has(mid)) {
+        this.seenMsg.add(mid);
+        this.seenMsgOut.set(mid, o);
+        if (this.seenMsgOut.size > 4000) this.seenMsgOut.delete(this.seenMsgOut.keys().next().value);
+        S.tokSeq = (S.tokSeq || 0) + 1;
+        const i = int(u.input_tokens);
+        const r = int(u.cache_read_input_tokens), w = int(u.cache_creation_input_tokens);
+        if (!A) {
+          S.ctx = i + r + w;
+          S.ctxMax = contextLimit(model, S.cwd, this.userSettings);
         }
-        G.tokIn += i; G.tokOut += o; G.tokCr += r; G.tokCw += w;
-        G.cost += c;
-        G.saved += savedOf(model, u);
-        const mk = shortModel(model) || '?';
-        let bm = G.byModel.get(mk);
-        if (!bm) G.byModel.set(mk, (bm = { model: mk, tool: 'Claude Code', priced: priceFor(model) !== null, tokIn: 0, tokOut: 0, tokCr: 0, tokCw: 0, cost: 0, calls: 0 }));
-        bm.tokIn += i; bm.tokOut += o; bm.tokCr += r; bm.tokCw += w;
-        bm.cost += c;
-        bm.calls += 1;
-        // A subagent's spend is its chat's project's.
-        const project = (G.byProject[S.cwd || ''] ||= {});
-        ledgerAdd((project[mk] ||= ledgerAgg()), c, i, o, r, w);
-        const mb = this.minute(ts);
-        mb.tok += i + o + r + w;
-        mb.cost += c;
-        this.emit(this.ev('usage', ts, S, A, { out: o, cr: r, cw: w, in: i, c, m: mk }), today);
+        if (today) {
+          const G = this.G;
+          const c = costOf(model, u);
+          S.addTok(i, o, r, w);
+          S.cost += c;
+          if (A) {
+            A.addTok(i, o, r, w);
+            A.cost += c;
+          }
+          G.tokIn += i; G.tokOut += o; G.tokCr += r; G.tokCw += w;
+          G.cost += c;
+          G.saved += savedOf(model, u);
+          const mk = shortModel(model) || '?';
+          let bm = G.byModel.get(mk);
+          if (!bm) G.byModel.set(mk, (bm = { model: mk, tool: 'Claude Code', priced: priceFor(model) !== null, tokIn: 0, tokOut: 0, tokCr: 0, tokCw: 0, cost: 0, calls: 0 }));
+          bm.tokIn += i; bm.tokOut += o; bm.tokCr += r; bm.tokCw += w;
+          bm.cost += c;
+          bm.calls += 1;
+          // A subagent's spend is its chat's project's.
+          const project = (G.byProject[S.cwd || ''] ||= {});
+          ledgerAdd((project[mk] ||= ledgerAgg()), c, i, o, r, w);
+          const mb = this.minute(ts);
+          mb.tok += i + o + r + w;
+          mb.cost += c;
+          this.emit(this.ev('usage', ts, S, A, { out: o, cr: r, cw: w, in: i, c, m: mk }), today);
+        }
+      } else {
+        const prevOut = this.seenMsgOut.get(mid) || 0;
+        if (o > prevOut) {
+          this.seenMsgOut.set(mid, o);
+          S.tokSeq = (S.tokSeq || 0) + 1;
+          if (!A) {
+            const i = int(u.input_tokens);
+            const r = int(u.cache_read_input_tokens), w = int(u.cache_creation_input_tokens);
+            const ctx = i + r + w;
+            if (ctx > 0) S.ctx = ctx;
+            S.ctxMax = contextLimit(model, S.cwd, this.userSettings);
+          }
+          this.stateDirty = true;
+        }
       }
     }
     if (A && ts > 0) {
@@ -4115,6 +4538,8 @@ class RadarEngine {
       O.tok.in += i;
       O.tok.out += o;
       O.tok.cr += r;
+      O.tokSeq = (O.tokSeq || 0) + 1;
+      this.stateDirty = true;
     }
     if (!all) return;
     const G = this.G;
@@ -5579,6 +6004,7 @@ function createEngine(opts = {}) {
     },
     dismiss: (sessionId, pid) => e.dismiss(sessionId, pid),
     transcriptItems: (sessionId, limit) => e.transcriptItems(sessionId, limit),
+    sessionTokenStats: (q) => e.sessionTokenStats(q),
     spendHistory: (range) => e.spendHistory(range),
     // The local MCP server's read_session (mcp.js): a Claude chat's transcript (found as the Mac's LastReply finds it),
     // and the record the engine matched to another AI's session, Codex's log or Antigravity's transcript (the Mac's

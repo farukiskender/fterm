@@ -23,7 +23,8 @@
   <!-- The tool call the AI is on, what it's doing and for how long (the Mac HUD's "▸ Bash …"). -->
   <span id="action" hidden><b class="name"></b><span class="label"></span><i class="dur"></i></span>
   <!-- The AI session in it (Claude, Codex, Antigravity): its context and today's counts, as each tab's chip on the Mac. -->
-  <span id="ctx" hidden><i>ctx</i><span class="bar"><span></span></span><span class="n"></span></span>
+  <span id="ctx" role="button" tabindex="0" hidden aria-haspopup="dialog" aria-expanded="false" title="Token usage details"><i>ctx</i><span class="bar"><span></span></span><span class="n"></span></span>
+  <button id="tokbtn" class="icon" type="button" hidden aria-haspopup="dialog" aria-expanded="false" title="Token usage breakdown"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M2.5 12.5h11M4.5 10.5V7M8 10.5V4M11.5 10.5V5.5"/></svg></button>
   <span id="model" hidden></span>
   <span id="cost" hidden></span>
   <span id="counts" hidden></span>
@@ -50,6 +51,7 @@
   <button id="find-next" type="button" title="Next match (Enter)" aria-label="Next match"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M3.5 6l4.5 4.5 4.5-4.5"/></svg></button>
   <button id="find-close" type="button" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
 </div>
+<div id="tok-pop" hidden role="dialog" aria-label="Chat token usage"></div>
 <div id="end-confirm" hidden role="dialog" aria-modal="true" aria-labelledby="ec-title">
   <div class="ec-card">
     <div class="ec-head"><span class="ec-dot"></span><b id="ec-title">End this chat?</b></div>

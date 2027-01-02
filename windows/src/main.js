@@ -2412,7 +2412,7 @@ function chatInfo(id, c) {
     status: status === 'shell' ? 'idle' : status, cwd: on ? streamer.folder(c.cwd) : tildify(c.cwd),
     // The tool's own status (idle, busy, waiting): Antigravity's Esc Esc rewind acts only while it waits for you.
     tool: tool ? tool.name : null, toolStatus: tool ? tool.status : null, streamer: on, chat: !!ai, fav,
-    stats: ai ? { ctx: ai.ctx || 0, ctxMax: ai.ctxMax || 0, tools: ai.tools || 0, web: ai.web || 0, errors: ai.errors || 0 } : null,
+    stats: ai ? { ctx: ai.ctx || 0, ctxMax: ai.ctxMax || 0, tools: ai.tools || 0, web: ai.web || 0, errors: ai.errors || 0, tokSeq: ai.tokSeq || 0 } : null,
     // What the Mac's header and footer show of the AI at work (Engine/Model.swift's SessionBrief): its model and effort,
     // today's cost, the last minutes' activity, its subagents running, the tool it runs now, what it waits for, since when.
     model: (ai && ai.model) || '', effort: (ai && ai.effort) || '', cost: (ai && Number(ai.cost)) || 0,
@@ -4482,6 +4482,29 @@ ipcMain.handle('term:copyReply', async (e) => {
   return { ok: true, chars: text.length };
 });
 
+ipcMain.handle('term:tokenStats', async (e) => {
+  const found = chatOf(e);
+  if (!found) return { ok: false, reason: 'no_chat' };
+  const [id, c] = found;
+  const live = engine.live();
+  const s = live.find((x) => !x.ai && (x.tab === id || (c.sessionId && x.sessionId === c.sessionId)));
+  const tool = live.find((x) => x.ai && x.tab === id);
+  const inferredTool = c.tool || (c.sessionId ? engine.sessionTool(c.sessionId) : null);
+  const query = {
+    sessionId: s ? s.sessionId : (inferredTool === 'claude' ? c.sessionId : null),
+    convId: (tool && tool.convId) || c.convId || (inferredTool && inferredTool !== 'claude' ? c.sessionId : null),
+    tool: s ? 'claude' : ((tool && tool.name) || inferredTool || null),
+    otherId: tool ? tool.sessionId : null,
+    cwd: c.cwd || null,
+  };
+  if (!query.sessionId && !query.convId && !query.otherId) return { ok: false, reason: 'no_session' };
+  try {
+    return await engine.sessionTokenStats(query);
+  } catch (err) {
+    return { ok: false, reason: String((err && err.message) || err) };
+  }
+});
+
 // What a paste would bring (pages/terminal.js decides what to type): the files copied in Explorer, or a picture with no
 // text (a screenshot).
 ipcMain.handle('term:pasteInfo', async (e) => {
@@ -6455,11 +6478,13 @@ app.whenReady().then(() => {
     if (!dash || dash.isDestroyed()) return null;
     const cb = dash.getContentBounds();
     const z = (dashView && !dashView.webContents.isDestroyed()) ? dashView.webContents.getZoomFactor() : 1;
+    // Windows 10/11 standard frames include an invisible ~7px DWM resize/shadow border on left, right, and bottom.
+    const dwm = process.platform === 'win32' ? 7 : 0;
     return {
-      x: Math.round(cb.x + pinRect.x * z),
+      x: Math.round(cb.x + pinRect.x * z) - dwm,
       y: Math.round(cb.y + pinRect.y * z),
-      width: Math.max(320, Math.round(pinRect.width * z)),
-      height: Math.max(240, Math.round(pinRect.height * z)),
+      width: Math.max(320, Math.round(pinRect.width * z)) + dwm * 2,
+      height: Math.max(240, Math.round(pinRect.height * z)) + dwm,
     };
   };
   isPinActive = () => !!(pinEnabled && !pinPaused && dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized());

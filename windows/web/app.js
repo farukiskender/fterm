@@ -1607,7 +1607,16 @@ function createCard() {
 <div class="ctx"><span>ctx</span><div class="bar"><i></i></div><span class="cv"></span></div>
 <div class="kv"><span class="md"></span><span>tools <b class="tl"></b></span><span>web <b class="wb"></b></span><span>err <b class="er"></b></span><span class="mem" hidden>mem <b class="mm"></b></span><span class="cost"></span></div>
 <svg class="spark" viewBox="0 0 120 20" preserveAspectRatio="none"></svg><div class="ag"></div><div class="flags"></div>`;
-  el.addEventListener('click', () => focusSession(el.dataset.key));
+  el.addEventListener('click', (e) => {
+    if (suppressCardClick) {
+      suppressCardClick = false;
+      clearTimeout(suppressCardClickTimer);
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    focusSession(el.dataset.key);
+  });
   el.querySelector('.l-close').addEventListener('click', (e) => {
     e.stopPropagation();
     endSession(el.dataset.key);
@@ -1627,12 +1636,15 @@ function updateCard(el, s) {
   const q = (sel) => el.querySelector(sel);
   for (const st of Object.keys(STATUS)) el.classList.toggle('st-' + st, s.status === st);
   const col = sessCss(s.id);
-  // Folded: one line, the name Claude gave it and its status.
+  // Folded: one line, the chat's title (falling back to prompt/name) and its status.
   const folded = collapsed.has(s.id);
   el.classList.toggle('collapsed', folded);
   q('.l-close').title = s.status === 'ended' ? 'Remove from the list' : 'End session';
   q('.l-min').title = folded ? 'Expand' : 'Collapse';
-  setText(q('.nm'), s.name);
+  const nm = q('.nm');
+  const foldedTitle = String(s.title || '').trim() || String(s.lastPrompt || '').trim() || s.name;
+  setText(nm, folded ? foldedTitle : s.name);
+  nm.title = folded ? foldedTitle : '';
   const winOpen = !!(window.__winOpen && window.__winOpen[s.id]);
   el.classList.toggle('winopen', winOpen);
   const host = winOpen ? 'window' : s.host === 'app' ? 'in app' : s.host === 'term' ? `ext ${String(s.tty || 'terminal').replace('/dev/', '')}` : '';
@@ -1713,10 +1725,254 @@ function tellClashes() {
   Hooks.set('sameFile', now.size);
 }
 
+// Custom manual order of live session cards in #sessions, persisted by stable session key across refreshes & restarts.
+const CARD_ORDER_KEY = 'radar.sessionOrder';
+let cardOrder = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CARD_ORDER_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const v of raw) {
+      const k = typeof v === 'string' ? v.trim() : '';
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+})();
+function sessionOrderKey(s) {
+  return String(s?.convId || s?.sessionId || s?.id || '');
+}
+function saveCardOrder() {
+  try {
+    const persist = cardOrder.filter((k) => !k.startsWith('party:')).slice(0, 200);
+    localStorage.setItem(CARD_ORDER_KEY, JSON.stringify(persist));
+  } catch {}
+}
+function applyCardOrder(list) {
+  if (!Array.isArray(list) || list.length < 2 || !cardOrder.length) return list || [];
+  const idx = new Map();
+  for (let i = 0; i < cardOrder.length; i++) idx.set(cardOrder[i], i);
+  const rankOf = (s) => {
+    if (s.convId && idx.has(String(s.convId))) return idx.get(String(s.convId));
+    if (s.sessionId && idx.has(String(s.sessionId))) return idx.get(String(s.sessionId));
+    if (s.id && idx.has(String(s.id))) return idx.get(String(s.id));
+    return Infinity;
+  };
+  return list
+    .map((s, orig) => ({ s, r: rankOf(s), orig }))
+    .sort((a, b) => a.r - b.r || a.orig - b.orig)
+    .map((x) => x.s);
+}
+
+let cardDrag = null;
+let suppressCardClick = false;
+let suppressCardClickTimer = 0;
+let deferredSessionsRender = false;
+
+function armClickSuppression() {
+  suppressCardClick = true;
+  clearTimeout(suppressCardClickTimer);
+  suppressCardClickTimer = setTimeout(() => {
+    suppressCardClick = false;
+  }, 150);
+}
+function clearDropIndicators() {
+  const box = $('sessions');
+  if (!box) return;
+  for (const el of box.children) el.classList.remove('drop-before', 'drop-after', 'dragging');
+}
+function visibleCards() {
+  const box = $('sessions');
+  if (!box) return [];
+  return [...box.querySelectorAll(':scope > .card:not([hidden])')];
+}
+function computeDropTarget(cards, clientY) {
+  for (let i = 0; i < cards.length; i++) {
+    const r = cards[i].getBoundingClientRect();
+    if (clientY < r.top + r.height / 2) return i;
+  }
+  return cards.length;
+}
+function paintDropIndicator(cards, dragIdx, targetIdx) {
+  for (const el of cards) el.classList.remove('drop-before', 'drop-after');
+  if (targetIdx === dragIdx || targetIdx === dragIdx + 1) return;
+  if (targetIdx < cards.length) cards[targetIdx].classList.add('drop-before');
+  else if (cards.length) cards[cards.length - 1].classList.add('drop-after');
+}
+function commitCardDrop(dragSid, cards, targetIdx) {
+  if (!STATE || !Array.isArray(STATE.sessions)) return;
+  const ordered = applyCardOrder(STATE.sessions);
+  const dragged = ordered.find((s) => String(s.id) === String(dragSid));
+  if (!dragged) return;
+  const rest = ordered.filter((s) => String(s.id) !== String(dragSid));
+  let insertAt = rest.length;
+  if (targetIdx < cards.length) {
+    const anchorSid = cards[targetIdx]?.dataset.key;
+    const pos = rest.findIndex((s) => String(s.id) === String(anchorSid));
+    if (pos >= 0) insertAt = pos;
+  } else if (cards.length) {
+    const lastSid = cards[cards.length - 1]?.dataset.key;
+    const pos = rest.findIndex((s) => String(s.id) === String(lastSid));
+    if (pos >= 0) insertAt = pos + 1;
+  }
+  rest.splice(insertAt, 0, dragged);
+  const liveKeys = [];
+  const liveKeySet = new Set();
+  const liveAliases = new Set();
+  for (const s of rest) {
+    const k = sessionOrderKey(s);
+    if (k && !liveKeySet.has(k)) {
+      liveKeySet.add(k);
+      liveKeys.push(k);
+    }
+    if (s.convId) liveAliases.add(String(s.convId));
+    if (s.sessionId) liveAliases.add(String(s.sessionId));
+    if (s.id) liveAliases.add(String(s.id));
+  }
+  const tail = cardOrder.filter((k) => !liveKeySet.has(k) && !liveAliases.has(k));
+  cardOrder = [...liveKeys, ...tail];
+  saveCardOrder();
+}
+function finishCardDrag(commit) {
+  const d = cardDrag;
+  if (!d) return;
+  cardDrag = null;
+  window.removeEventListener('pointermove', onCardPointerMove);
+  window.removeEventListener('pointerup', onCardPointerUp);
+  window.removeEventListener('pointercancel', onCardPointerCancel);
+  window.removeEventListener('keydown', onCardDragKey, true);
+  window.removeEventListener('blur', onCardPointerCancel);
+  const wasActive = d.active;
+  if (d.ghost) d.ghost.remove();
+  document.documentElement.classList.remove('card-dragging');
+  clearDropIndicators();
+  if (wasActive) {
+    armClickSuppression();
+    if (commit && d.targetIdx != null && d.targetIdx !== d.dragIdx && d.targetIdx !== d.dragIdx + 1) {
+      commitCardDrop(d.sid, d.cards, d.targetIdx);
+      deferredSessionsRender = true;
+    }
+  }
+  if (deferredSessionsRender) {
+    deferredSessionsRender = false;
+    if (STATE) renderSessions();
+  }
+}
+function onCardDragKey(e) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    finishCardDrag(false);
+  }
+}
+function onCardPointerMove(e) {
+  const d = cardDrag;
+  if (!d || e.pointerId !== d.pointerId) return;
+  const dx = e.clientX - d.startX;
+  const dy = e.clientY - d.startY;
+  if (!d.active) {
+    if (Math.hypot(dx, dy) < 6) return;
+    d.active = true;
+    d.cards = visibleCards();
+    d.dragIdx = d.cards.indexOf(d.card);
+    if (d.dragIdx < 0 || d.cards.length < 2) return finishCardDrag(false);
+    document.documentElement.classList.add('card-dragging');
+    d.card.classList.add('dragging');
+    const r = d.card.getBoundingClientRect();
+    d.offsetY = d.startY - r.top;
+    const ghost = d.card.cloneNode(true);
+    ghost.classList.remove('dragging', 'enter', 'drop-before', 'drop-after');
+    ghost.classList.add('card-drag-ghost');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.tabIndex = -1;
+    ghost.style.left = `${Math.round(r.left)}px`;
+    ghost.style.top = `${Math.round(r.top)}px`;
+    ghost.style.width = `${Math.round(r.width)}px`;
+    document.body.appendChild(ghost);
+    d.ghost = ghost;
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {}
+  }
+  e.preventDefault();
+  if (d.ghost) d.ghost.style.top = `${Math.round(e.clientY - d.offsetY)}px`;
+  const body = $('chats-body');
+  if (body) {
+    const br = body.getBoundingClientRect();
+    if (e.clientY < br.top + 28) body.scrollTop -= 10;
+    else if (e.clientY > br.bottom - 28) body.scrollTop += 10;
+  }
+  d.cards = visibleCards();
+  d.dragIdx = d.cards.indexOf(d.card);
+  if (d.dragIdx < 0) return finishCardDrag(false);
+  d.targetIdx = computeDropTarget(d.cards, e.clientY);
+  paintDropIndicator(d.cards, d.dragIdx, d.targetIdx);
+}
+function onCardPointerUp(e) {
+  if (!cardDrag || e.pointerId !== cardDrag.pointerId) return;
+  finishCardDrag(true);
+}
+function onCardPointerCancel() {
+  finishCardDrag(false);
+}
+function initCardDrag() {
+  const box = $('sessions');
+  if (!box || box.dataset.dragBound) return;
+  box.dataset.dragBound = '1';
+  box.addEventListener(
+    'click',
+    (e) => {
+      if (!suppressCardClick) return;
+      suppressCardClick = false;
+      clearTimeout(suppressCardClickTimer);
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    true,
+  );
+  box.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest?.('.lights, input, button, a')) return;
+    const card = e.target.closest?.('#sessions > .card');
+    if (!card || card.parentElement !== box || !card.dataset.key) return;
+    if (visibleCards().length < 2) return;
+    cardDrag = {
+      pointerId: e.pointerId,
+      card,
+      sid: card.dataset.key,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetY: 0,
+      active: false,
+      cards: [],
+      dragIdx: -1,
+      targetIdx: null,
+      ghost: null,
+    };
+    window.addEventListener('pointermove', onCardPointerMove);
+    window.addEventListener('pointerup', onCardPointerUp);
+    window.addEventListener('pointercancel', onCardPointerCancel);
+    window.addEventListener('keydown', onCardDragKey, true);
+    window.addEventListener('blur', onCardPointerCancel);
+  });
+}
+initCardDrag();
+
 function renderSessions() {
   CLASH = clashes();
   tellClashes();
+  if (cardDrag?.active) {
+    deferredSessionsRender = true;
+    return;
+  }
   const box = $('sessions');
+  const ordered = applyCardOrder(STATE.sessions);
   // Party mode's cards change places often: each one glides to its new place, without its entrance again.
   const glide = Party.on && !document.documentElement.classList.contains('paused');
   const was = new Map();
@@ -1726,9 +1982,9 @@ function renderSessions() {
       if (Date.now() - (el.__born || 0) > 600) el.classList.remove('enter');
     }
   }
-  keyed(box, STATE.sessions, (s) => s.id, createCard, updateCard);
+  keyed(box, ordered, (s) => s.id, createCard, updateCard);
   // The chats list (chats.js) lists no chat twice: these cards are its top.
-  window.__chats?.cards(STATE.sessions);
+  window.__chats?.cards(ordered);
   if (!glide) return;
   // A glide on its way goes on from where the card is now.
   const cards = [...box.children];
@@ -2206,7 +2462,16 @@ function renderCall() {
       const el = document.createElement('div');
       el.className = 'yc';
       el.innerHTML = '<span class="b"></span><span class="nm"></span><span class="tm"></span><span class="why"></span>';
-      el.addEventListener('click', () => focusSession(el.dataset.key));
+      el.addEventListener('click', (e) => {
+    if (suppressCardClick) {
+      suppressCardClick = false;
+      clearTimeout(suppressCardClickTimer);
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    focusSession(el.dataset.key);
+  });
       return el;
     },
     (el, s) => {
